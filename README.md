@@ -3,18 +3,36 @@
 Omarchy에서 Windows 카카오톡을 **Bottles + Soda + XWayland + Fcitx5**로 사용하면서 얻은 설정·문제 해결 노하우.
 실제로 사용 중인 컴퓨터에서 설정을 추출하고, 화면 갱신 지연과 작은 빈 창 문제를 해결한 과정을 정리했다.
 
-**설정 확인일: 2026-09-16.** 공식 카카오톡 Linux 클라이언트나 Omarchy 공식 설치 프로그램은 아니다.
-설치 프로그램·자동화 도구·로그인된 Bottle을 배포하지 않는다. 필요한 내용만 이 README에서 참고한다.
-현재 동작하는 환경의 기록이며, 새 컴퓨터에서 처음부터 설치하는 과정 전체를 재검증한 것은 아니다.
+**설정 확인일: 2026-11-27** (초기 기록 2026-09-16). 공식 카카오톡 Linux 클라이언트나 Omarchy 공식 설치 프로그램은 아니다.
+실행 파일·로그인된 Bottle은 배포하지 않으며, 호스트 설정 모듈(`hypr/kakaotalk.lua`, `fcitx5/conf/xim.conf`)과 적용 스크립트(`install.sh`)만 제공한다.
+
+## 빠른 적용 (호스트 Hyprland + Fcitx5 설정)
+
+```bash
+./install.sh
+```
+
+`install.sh`는 다음을 멱등적으로 적용한다 (`--home DIR`, `--skip-reload` 지원):
+
+- `hypr/kakaotalk.lua` → `~/.config/hypr/kakaotalk.lua` 복사 및 `~/.config/hypr/hyprland.lua`에 `require("hypr.kakaotalk")` 추가
+- `fcitx5/conf/xim.conf` → `~/.config/fcitx5/conf/xim.conf`에 `UseOnTheSpot=True` 병합
+- `hyprctl reload` 실행, `xim.conf`가 바뀐 경우에만 `omarchy-fcitx5.service` 재시작 (실행 중인 카카오톡은 XIM 재연결을 위해 재시작 필요)
+
+테스트:
+
+```bash
+bash tests/install.test.sh
+```
 
 ## 확인된 결과
 
 - 한글·영문 입력과 다른 앱에서 돌아왔을 때의 화면 갱신이 정상적으로 빨라졌다.
 - `wineserver`의 CPU 사용량이 코어 하나 기준 약 **98–100% → 1–3%**로 줄었다.
 - `system.reg`가 약 **907MB → 5.8MB**로 줄었고, Wine 블루투스 장치 기록의 재누적을 차단했다.
-- 화면에 남던 **100×13 크기의 빈 Wine 창**을 투명하게 만들고 포커스를 차단했다.
+- 화면에 남던 **100×13(DPI 134 기준 130×17) 크기의 빈 Wine 창**을 투명하게 만들고 포커스를 차단했다.
 - 화면이 작게 보이는 문제는 카카오톡 Bottle의 DPI를 **96 → 134(약 1.4배)**로 올려 해결했다.
-  재실행 후 사용자가 크기가 적당하다고 확인했다.
+- 한글 타이핑 시 Fcitx5의 `Fcitx5 Input Window` XIM 팝업이 타일링에 끼어들어 창이 요동치던 문제를 `UseOnTheSpot=True`와 `float`/`no_focus` 규칙으로 해결했다.
+- 카카오톡(Qt6) 채팅창·본창에서 `Super + W`와 플로팅 타이틀바(`hyprbars`)의 `×` 버튼이 먹지 않던 문제를 `KakaoTalkUI.exe` 창에 한해 실제 `Alt_L + F4` 키 이벤트를 전달하도록 해결했다.
 
 성능 수치는 이 컴퓨터에서 측정한 값이다. 레지스트리 정리와 실행기 변경을 함께 수행했으므로,
 체감 개선 전부를 한 설정의 효과로 분리해서 측정한 결과는 아니다.
@@ -47,6 +65,7 @@ Flatpak Bottles는 실행 명령, 파일 접근 권한, prefix 위치가 다르�
 - [한글 입력과 글꼴](#ime)
 - [화면이 너무 작다면](#dpi)
 - [작은 빈 창 숨기기](#window)
+- [한글 입력 시 창 요동과 Super+W·닫기 버튼 해결](#typing-close)
 - [진단·백업·복구](#recovery)
 - [자동 실행·URL·경로와 추가 설정](#reference)
 - [검증 범위](#limits)
@@ -424,24 +443,34 @@ hyprctl configerrors
 `steam_proton`을 쓰는 다른 앱의 제목 없는 떠 있는 창에도 적용될 수 있다.
 다른 Proton 앱을 함께 사용한다면 실제 창 속성을 확인해 범위를 더 좁혀야 한다.
 
-기존에는 다음 첨부파일 보조 창 규칙도 있었다.
-이 항목은 `kakaotalkui.exe` 클래스를 대상으로 하므로 현재 Soda의 `steam_proton`에는 적용되지 않는다.
-Soda용 첨부파일 규칙을 검증한 것으로 해석하지 않는다.
+기존의 첨부파일·보조 창 규칙은 `kakaotalkui.exe` 클래스만 매칭해 Soda(`steam_proton`)에 적용되지 않았다.
+현재는 `hypr/kakaotalk.lua`에서 클래스 제한 없이 `title = "^KakaoTalkUI$"`, `xwayland = true`에 `float = true`, `no_initial_focus = true`를 걸어 Soda와 시스템 Wine 모두에서 동작하도록 했다.
+(클래스 대신 제목만 조건에 두어야 Omarchy의 `o.floating_apps`가 `steam_proton` 본창까지 플로팅 규칙에서 제외하지 않는다.)
 
-```lua
--- 이전 실행기용 참고 기록. 현재 Soda의 steam_proton에는 매칭되지 않는다.
-o.window({
-  class = "^kakaotalkui\\.exe$",
-  title = "^KakaoTalkUI$",
-  xwayland = true,
-}, {
-  no_initial_focus = true,
-})
-```
+<a id="typing-close"></a>
+
+## 한글 입력 시 창 요동과 Super+W·닫기 버튼 해결
+
+2026-11-27 기준 Omarchy `4.5.0-3` / Hyprland `0.56.2-4` / Bottles `2:67.7-1` / Fcitx5 `5.1.23-1`에서 확인하고 `hypr/kakaotalk.lua`와 `fcitx5/conf/xim.conf`에 반영한 내용이다.
+
+### 1. 한글 타이핑할 때마다 창이 요동치던 문제
+
+- **원인:** Fcitx5 XIM의 기본값은 `UseOnTheSpot=False`여서, XWayland/Wine 앱에서 한글을 입력할 때마다 Fcitx5가 `Fcitx5 Input Window`(`WM_CLASS="fcitx"`, `_NET_WM_WINDOW_TYPE_COMBO`) 팝업을 띄웠다. Hyprland 규칙이 없으면 이 팝업이 타일링 슬롯에 끼어들었다 빠지면서 매 입력마다 카카오톡 창 크기가 요동쳤다.
+- **해결:**
+  1. `fcitx5/conf/xim.conf`에 `UseOnTheSpot=True` 설정 (`omarchy-fcitx5.service` 재시작 후 카카오톡 재실행 시 XIM 인라인 조합 사용).
+  2. `hypr/kakaotalk.lua`에서 `Fcitx5 Input Window`에 `float = true`, `no_focus = true`, `no_initial_focus = true`, `no_anim = true`, `border_size = 0`, `no_shadow = true` 적용.
+
+### 2. `Super + W`와 플로팅 타이틀바(`hyprbars`) `×` 버튼이 안 먹던 문제
+
+- **원인:** Hyprland의 `hl.dsp.window.close()`는 X11 `WM_DELETE_WINDOW`를 보내고 Wine(`winex11.drv`)은 이를 `WM_SYSCOMMAND (SC_CLOSE)`로 변환한다. 그러나 카카오톡(Qt6 `KakaoTalkUI.exe`) 채팅방 창은 `_WINE_HWND_STYLE`에서 `WS_SYSMENU`가 빠져 있고, 본창도 트레이 연동 상태에서 `WM_DELETE_WINDOW`가 무시된다. 반면 `Alt + F4`는 채팅방과 본창 모두 정상 종료된다.
+- **해결 (`hypr/kakaotalk.lua`):**
+  - `class`가 `steam_proton` 또는 `kakaotalkui.exe`이면서 `/proc/<pid>/cmdline`에 `KakaoTalkUI.exe`가 포함된 창만 판별한다(다른 Steam/Proton 앱에는 영향 없음).
+  - Wine은 `ALT` modifier 비트마스크만으로는 `VK_MENU`를 올리지 않으므로 실제 `Alt_L` 키 이벤트(`Super_L up` → `Alt_L down` → `F4 down` → 50ms 후 `F4 up` → `Alt_L up`)를 전달한다.
+  - `o.rebind("SUPER + W", ...)`와 `hl.dsp.window.close` 래핑을 함께 적용해, 키보드 `Super + W`뿐 아니라 Omarchy 플로팅 모드 타이틀바(`hyprbars`)의 `×` 버튼 클릭도 동일하게 닫히도록 처리했다.
 
 문법은 [Hyprland 창 규칙 문서](https://wiki.hypr.land/Configuring/Basics/Window-Rules/)를 참고한다.
 
-창 규칙은 사용자 `~/.config/hypr/`에만 병합한다. 패키지 소유의 `/usr/share/omarchy/`는 수정하지 않는다.
+창 규칙과 바인딩 모듈은 사용자 `~/.config/hypr/kakaotalk.lua`로 분리해 관리한다. 패키지 소유의 `/usr/share/omarchy/`는 수정하지 않는다.
 실행기를 바꾸면 X11 클래스가 달라질 수 있으므로 `hyprctl clients -j`에서 `pid`·`class`·`title`·`floating`을 확인한다.
 출력에 개인 대화 제목이 포함될 수 있으니 전체를 공개하지 않는다.
 
