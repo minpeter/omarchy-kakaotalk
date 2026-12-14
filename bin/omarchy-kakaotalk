@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
 if [[ "${1:-}" == "--doctor" ]]; then
   shift
-  SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
   if [[ -x "$SCRIPT_DIR/omarchy-kakaotalk-doctor" ]]; then
     exec "$SCRIPT_DIR/omarchy-kakaotalk-doctor" "$@"
   elif [[ -x "$SCRIPT_DIR/../doctor.sh" ]]; then
@@ -11,19 +12,54 @@ if [[ "${1:-}" == "--doctor" ]]; then
   elif command -v omarchy-kakaotalk-doctor >/dev/null 2>&1; then
     exec omarchy-kakaotalk-doctor "$@"
   else
-    echo "error: omarchy-kakaotalk-doctor not found; reinstall with ./install.sh" >&2
+    echo "error: omarchy-kakaotalk-doctor not found; reinstall with ./install.sh or makepkg -si" >&2
     exit 1
   fi
 fi
 
-# Launch or restore KakaoTalk from tray in the configured Bottles prefix.
-BOTTLE_NAME="${OMARCHY_KAKAOTALK_BOTTLE:-KakaoTalk}"
-BOTTLES_ROOT="${XDG_DATA_HOME:-$HOME/.local/share}/bottles"
-BOTTLE_DIR="$BOTTLES_ROOT/bottles/$BOTTLE_NAME"
+if [[ "${1:-}" == "--setup" ]]; then
+  shift
+  if [[ -x "$SCRIPT_DIR/omarchy-kakaotalk-setup" ]]; then
+    exec "$SCRIPT_DIR/omarchy-kakaotalk-setup" "$@"
+  elif [[ -x "$SCRIPT_DIR/../setup-bottle.sh" ]]; then
+    exec "$SCRIPT_DIR/../setup-bottle.sh" "$@"
+  elif command -v omarchy-kakaotalk-setup >/dev/null 2>&1; then
+    exec omarchy-kakaotalk-setup "$@"
+  else
+    echo "error: omarchy-kakaotalk-setup not found; run ./setup-bottle.sh" >&2
+    exit 1
+  fi
+fi
 
-if [[ ! -f "$BOTTLE_DIR/bottle.yml" ]]; then
-  echo "error: Bottle '$BOTTLE_NAME' not found at $BOTTLE_DIR" >&2
-  echo "hint: run ./setup-bottle.sh --install-kakaotalk first" >&2
+# Launch or restore KakaoTalk from tray in either the standalone Soda 11 prefix
+# (~/.local/share/omarchy-kakaotalk/prefixes/<name>) or a legacy Bottles prefix
+# (~/.local/share/bottles/bottles/<name>).
+BOTTLE_NAME="${OMARCHY_KAKAOTALK_BOTTLE:-KakaoTalk}"
+DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
+STANDALONE_ROOT="$DATA_HOME/omarchy-kakaotalk"
+STANDALONE_PREFIX="$STANDALONE_ROOT/prefixes/$BOTTLE_NAME"
+BOTTLES_ROOT="$DATA_HOME/bottles"
+BOTTLES_PREFIX="$BOTTLES_ROOT/bottles/$BOTTLE_NAME"
+
+BACKEND="${OMARCHY_KAKAOTALK_BACKEND:-auto}"
+PREFIX_DIR=""
+RUNNER_NAME=""
+
+if [[ "$BACKEND" == "standalone" ]] || [[ "$BACKEND" == "auto" && ( -f "$STANDALONE_PREFIX/prefix.env" || -d "$STANDALONE_PREFIX/drive_c" ) ]]; then
+  BACKEND="standalone"
+  PREFIX_DIR="$STANDALONE_PREFIX"
+  if [[ -f "$PREFIX_DIR/prefix.env" ]]; then
+    RUNNER_NAME="$(awk -F'=' '$1 == "RUNNER" { gsub(/^["'\'']|["'\'']$/, "", $2); print $2; exit }' "$PREFIX_DIR/prefix.env")"
+  fi
+elif [[ "$BACKEND" == "bottles" ]] || [[ "$BACKEND" == "auto" && -f "$BOTTLES_PREFIX/bottle.yml" ]]; then
+  BACKEND="bottles"
+  PREFIX_DIR="$BOTTLES_PREFIX"
+  if [[ -f "$PREFIX_DIR/bottle.yml" ]]; then
+    RUNNER_NAME="$(awk -F': *' '$1 == "Runner" { gsub(/^["'\'']|["'\'']$/, "", $2); print $2; exit }' "$PREFIX_DIR/bottle.yml")"
+  fi
+else
+  echo "error: KakaoTalk prefix '$BOTTLE_NAME' not found." >&2
+  echo "hint: run omarchy-kakaotalk-setup --install-kakaotalk (or ./setup-bottle.sh --install-kakaotalk) first" >&2
   exit 1
 fi
 
@@ -31,8 +67,8 @@ find_kakaotalk_exe() {
   local base="$1/drive_c"
   local candidate
   for candidate in \
-    "$base/users/steamuser/AppData/Local/Programs/Kakao/KakaoTalk/bin/KakaoTalkUI.exe" \
     "$base/users/$USER/AppData/Local/Programs/Kakao/KakaoTalk/bin/KakaoTalkUI.exe" \
+    "$base/users/steamuser/AppData/Local/Programs/Kakao/KakaoTalk/bin/KakaoTalkUI.exe" \
     "$base/Program Files (x86)/Kakao/KakaoTalk/KakaoTalk.exe" \
     "$base/Program Files/Kakao/KakaoTalk/KakaoTalk.exe"; do
     if [[ -f "$candidate" ]]; then
@@ -43,22 +79,41 @@ find_kakaotalk_exe() {
   find "$base" -maxdepth 6 \( -iname 'KakaoTalkUI.exe' -o -iname 'KakaoTalk.exe' \) -type f 2>/dev/null | head -n1
 }
 
-EXE_PATH="$(find_kakaotalk_exe "$BOTTLE_DIR")"
+EXE_PATH="$(find_kakaotalk_exe "$PREFIX_DIR")"
 if [[ -z "$EXE_PATH" ]]; then
-  echo "error: KakaoTalk executable not found in $BOTTLE_DIR" >&2
-  echo "hint: run ./setup-bottle.sh --install-kakaotalk" >&2
+  echo "error: KakaoTalk executable not found in $PREFIX_DIR" >&2
+  echo "hint: run omarchy-kakaotalk-setup --install-kakaotalk (or ./setup-bottle.sh --install-kakaotalk)" >&2
   exit 1
 fi
 
-RUNNER_NAME="$(awk -F': *' '$1 == "Runner" { gsub(/^["'\'']|["'\'']$/, "", $2); print $2; exit }' "$BOTTLE_DIR/bottle.yml")"
-WINE_BIN=""
-if [[ -n "$RUNNER_NAME" && -x "$BOTTLES_ROOT/runners/$RUNNER_NAME/bin/wine" ]]; then
-  WINE_BIN="$BOTTLES_ROOT/runners/$RUNNER_NAME/bin/wine"
-fi
+find_wine_bin() {
+  local runner="$1"
+  local candidate
+  if [[ -n "$runner" ]]; then
+    for candidate in \
+      "$STANDALONE_ROOT/runners/$runner/bin/wine" \
+      "$BOTTLES_ROOT/runners/$runner/bin/wine"; do
+      if [[ -x "$candidate" ]]; then
+        printf '%s\n' "$candidate"
+        return 0
+      fi
+    done
+  fi
+  for dir in "$STANDALONE_ROOT/runners" "$BOTTLES_ROOT/runners"; do
+    [[ -d "$dir" ]] || continue
+    candidate="$(find "$dir" -maxdepth 1 -mindepth 1 -type d -name 'soda-11.*' -printf '%f\n' | sort -V | tail -n1 || true)"
+    if [[ -n "$candidate" && -x "$dir/$candidate/bin/wine" ]]; then
+      printf '%s\n' "$dir/$candidate/bin/wine"
+      return 0
+    fi
+  done
+  return 1
+}
+
+WINE_BIN="$(find_wine_bin "$RUNNER_NAME" || true)"
 
 # Start a single deduplicated event-driven PNG->BMP clipboard watcher (0% idle CPU)
 # so screenshots taken while already focused inside KakaoTalk paste with Ctrl+V.
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CLIP_BRIDGE=""
 if [[ -x "$SCRIPT_DIR/omarchy-kakaotalk-clip-bridge" ]]; then
   CLIP_BRIDGE="$SCRIPT_DIR/omarchy-kakaotalk-clip-bridge"
@@ -69,14 +124,34 @@ if [[ -n "$CLIP_BRIDGE" && -n "${WAYLAND_DISPLAY:-}" ]]; then
   nohup "$CLIP_BRIDGE" --watch </dev/null >/dev/null 2>&1 &
 fi
 
+# Resolve XWayland DISPLAY (handles Hyprland :0 and Niri xwayland-satellite sockets).
+resolve_x_display() {
+  if [[ -n "${DISPLAY:-}" ]]; then
+    printf '%s\n' "$DISPLAY"
+    return 0
+  fi
+  local sock
+  for sock in /tmp/.X11-unix/X*; do
+    [[ -S "$sock" && -O "$sock" ]] || continue
+    printf ':%s\n' "${sock##*/X}"
+    return 0
+  done
+  for sock in /tmp/.X11-unix/X*; do
+    [[ -S "$sock" ]] || continue
+    printf ':%s\n' "${sock##*/X}"
+    return 0
+  done
+  printf ':0\n'
+}
+
 # Always run Wine via XWayland with Fcitx5 XIM, clean host Qt/Wayland env,
 # and unused daemons/drivers disabled (keeping nsiproxy/ndis/netprofm for NLM).
 export XMODIFIERS="${XMODIFIERS:-@im=fcitx}"
-export DISPLAY="${DISPLAY:-:0}"
+export DISPLAY="$(resolve_x_display)"
 unset WAYLAND_DISPLAY QT_QPA_PLATFORM QT_QPA_PLATFORMTHEME QT_IM_MODULE GDK_BACKEND ELECTRON_OZONE_PLATFORM_HINT OZONE_PLATFORM
 
 if [[ -n "$WINE_BIN" ]]; then
-  export WINEPREFIX="$BOTTLE_DIR"
+  export WINEPREFIX="$PREFIX_DIR"
   export WINEDLLOVERRIDES="${WINEDLLOVERRIDES:-winebth.sys=;winebus.sys=;winehid.sys=;wineusb.sys=;tabtip.exe=;winemenubuilder=}"
   export WINEDEBUG="${WINEDEBUG:--all}"
   export vblank_mode="${vblank_mode:-0}"
@@ -88,4 +163,10 @@ if [[ -n "$WINE_BIN" ]]; then
   exec "$WINE_BIN" "$EXE_PATH" "$@"
 fi
 
-exec bottles-cli run -b "$BOTTLE_NAME" -e "$EXE_PATH" -- "$@"
+if [[ "$BACKEND" == "bottles" ]] && command -v bottles-cli >/dev/null 2>&1; then
+  exec bottles-cli run -b "$BOTTLE_NAME" -e "$EXE_PATH" -- "$@"
+fi
+
+echo "error: Soda 11 runner '${RUNNER_NAME:-unset}' not found in $STANDALONE_ROOT/runners or $BOTTLES_ROOT/runners" >&2
+echo "hint: run omarchy-kakaotalk-setup --update-runner" >&2
+exit 1

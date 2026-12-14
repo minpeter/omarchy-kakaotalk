@@ -3,6 +3,7 @@ set -euo pipefail
 
 HOME_DIR="$HOME"
 BOTTLE_NAME="${OMARCHY_KAKAOTALK_BOTTLE:-KakaoTalk}"
+BACKEND_MODE="${OMARCHY_KAKAOTALK_BACKEND:-auto}"
 CHECK_UPDATE=0
 NETWORK_CHECK=0
 
@@ -10,13 +11,15 @@ usage() {
   cat >&2 <<'EOF'
 usage: doctor.sh [OPTIONS]
 
-Diagnose KakaoTalk on Omarchy: Hyprland config, Fcitx5 XIM, Bottle optimizations,
-Windows NLM (Network List Manager / netprofm + nsiproxy), live memory/CPU, and disk usage.
+Diagnose KakaoTalk on Arch Linux / Omarchy: compositor integration (Hyprland / Niri / generic),
+Fcitx5 XIM, Soda 11 prefix optimizations, Windows NLM (netprofm + nsiproxy), live memory/CPU,
+and disk usage.
 
 options:
-  --bottle NAME     Bottle name (default: KakaoTalk)
+  --backend MODE    Prefix backend: auto | standalone | bottles (default: auto)
+  --bottle NAME     Prefix/Bottle name (default: KakaoTalk)
   --home DIR        Target home directory (default: $HOME)
-  --check-update    Query Bottles catalog for newer Soda 11 runners
+  --check-update    Query Soda 11 catalog for newer runners
   --network-check   Also probe HTTPS reachability to Kakao CDN
   -h, --help        Show this help
 EOF
@@ -29,6 +32,11 @@ require_value() {
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --backend)
+      require_value "$@"
+      BACKEND_MODE="$2"
+      shift 2
+      ;;
     --bottle)
       require_value "$@"
       BOTTLE_NAME="$2"
@@ -61,8 +69,25 @@ done
   exit 2
 }
 
+STANDALONE_ROOT="$HOME_DIR/.local/share/omarchy-kakaotalk"
+STANDALONE_PREFIX="$STANDALONE_ROOT/prefixes/$BOTTLE_NAME"
 BOTTLES_ROOT="$HOME_DIR/.local/share/bottles"
-BOTTLE_DIR="$BOTTLES_ROOT/bottles/$BOTTLE_NAME"
+BOTTLES_PREFIX="$BOTTLES_ROOT/bottles/$BOTTLE_NAME"
+
+if [[ "$BACKEND_MODE" == "standalone" ]] || [[ "$BACKEND_MODE" == "auto" && ( -f "$STANDALONE_PREFIX/prefix.env" || -d "$STANDALONE_PREFIX/drive_c" ) ]]; then
+  BACKEND="standalone"
+  DATA_ROOT="$STANDALONE_ROOT"
+  BOTTLE_DIR="$STANDALONE_PREFIX"
+elif [[ "$BACKEND_MODE" == "bottles" ]] || [[ "$BACKEND_MODE" == "auto" && -f "$BOTTLES_PREFIX/bottle.yml" ]]; then
+  BACKEND="bottles"
+  DATA_ROOT="$BOTTLES_ROOT"
+  BOTTLE_DIR="$BOTTLES_PREFIX"
+else
+  BACKEND="standalone"
+  DATA_ROOT="$STANDALONE_ROOT"
+  BOTTLE_DIR="$STANDALONE_PREFIX"
+fi
+RUNNERS_DIR="$DATA_ROOT/runners"
 
 PASS_COUNT=0
 WARN_COUNT=0
@@ -73,34 +98,74 @@ warn() { WARN_COUNT=$((WARN_COUNT + 1)); printf '[WARN] %s\n' "$*"; }
 fail() { FAIL_COUNT=$((FAIL_COUNT + 1)); printf '[FAIL] %s\n' "$*"; }
 info() { printf '[INFO] %s\n' "$*"; }
 
-echo "=== 1. Hyprland & Fcitx5 Integration ==="
+echo "=== 1. Compositor & Fcitx5 Integration ==="
 
-if [[ -f "$HOME_DIR/.config/hypr/kakaotalk.lua" ]]; then
-  ok "hypr/kakaotalk.lua installed ($HOME_DIR/.config/hypr/kakaotalk.lua)"
-else
-  fail "hypr/kakaotalk.lua missing — run ./install.sh"
-fi
-
-if [[ -f "$HOME_DIR/.config/hypr/hyprland.lua" ]]; then
-  if grep -qE 'require\(["'\'']hypr\.kakaotalk["'\'']\)' "$HOME_DIR/.config/hypr/hyprland.lua"; then
-    ok "hyprland.lua loads require(\"hypr.kakaotalk\")"
+if [[ -f "$HOME_DIR/.config/hypr/hyprland.lua" || -f "$HOME_DIR/.config/hypr/kakaotalk.lua" ]]; then
+  if [[ -f "$HOME_DIR/.config/hypr/kakaotalk.lua" ]]; then
+    ok "hypr/kakaotalk.lua installed ($HOME_DIR/.config/hypr/kakaotalk.lua)"
   else
-    fail "hyprland.lua does not require(\"hypr.kakaotalk\") — run ./install.sh"
+    fail "hypr/kakaotalk.lua missing — run ./install.sh or omarchy-kakaotalk-install"
   fi
-fi
-
-if command -v hyprctl >/dev/null 2>&1 && [[ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]]; then
-  cfg_err="$(hyprctl configerrors 2>/dev/null || true)"
-  if [[ -z "${cfg_err//[[:space:]]/}" ]]; then
-    ok "hyprctl configerrors: clean"
+  if [[ -f "$HOME_DIR/.config/hypr/hyprland.lua" ]]; then
+    if grep -qE 'require\(["'\'']hypr\.kakaotalk["'\'']\)' "$HOME_DIR/.config/hypr/hyprland.lua"; then
+      ok "hyprland.lua loads require(\"hypr.kakaotalk\")"
+    else
+      fail "hyprland.lua does not require(\"hypr.kakaotalk\") — run ./install.sh"
+    fi
+  fi
+  if command -v hyprctl >/dev/null 2>&1 && [[ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]]; then
+    cfg_err="$(hyprctl configerrors 2>/dev/null || true)"
+    if [[ -z "${cfg_err//[[:space:]]/}" ]]; then
+      ok "hyprctl configerrors: clean"
+    else
+      fail "hyprctl configerrors reported errors: $cfg_err"
+    fi
   else
-    fail "hyprctl configerrors reported errors: $cfg_err"
+    info "hyprctl check skipped (no active HYPRLAND_INSTANCE_SIGNATURE)"
+  fi
+elif [[ -f "$HOME_DIR/.config/niri/config.kdl" || -f "$HOME_DIR/.config/niri/kakaotalk.kdl" ]]; then
+  if [[ -f "$HOME_DIR/.config/niri/kakaotalk.kdl" ]]; then
+    ok "niri/kakaotalk.kdl installed ($HOME_DIR/.config/niri/kakaotalk.kdl)"
+  else
+    fail "niri/kakaotalk.kdl missing — run ./install.sh or omarchy-kakaotalk-install"
+  fi
+  if [[ -f "$HOME_DIR/.config/niri/config.kdl" ]]; then
+    if grep -Eq '^[[:space:]]*include[[:space:]]+"(\./)?kakaotalk\.kdl"' "$HOME_DIR/.config/niri/config.kdl"; then
+      ok "niri/config.kdl includes kakaotalk.kdl"
+    else
+      fail "niri/config.kdl does not include kakaotalk.kdl — run ./install.sh"
+    fi
+  fi
+  if command -v niri >/dev/null 2>&1 && [[ -f "$HOME_DIR/.config/niri/config.kdl" ]]; then
+    if niri validate -c "$HOME_DIR/.config/niri/config.kdl" >/dev/null 2>&1; then
+      ok "niri validate: clean"
+    else
+      fail "niri validate failed for $HOME_DIR/.config/niri/config.kdl"
+    fi
+  fi
+  if command -v xwayland-satellite >/dev/null 2>&1; then
+    ok "xwayland-satellite installed (required for Wine XWayland on Niri)"
+  else
+    warn "xwayland-satellite not found — install xwayland-satellite for Wine under Niri"
+  fi
+elif [[ -f "$HOME_DIR/.config/hypr/hyprland.conf" || -f "$HOME_DIR/.config/hypr/kakaotalk.conf" ]]; then
+  if [[ -f "$HOME_DIR/.config/hypr/kakaotalk.conf" ]]; then
+    ok "hypr/kakaotalk.conf installed ($HOME_DIR/.config/hypr/kakaotalk.conf)"
+  else
+    fail "hypr/kakaotalk.conf missing — run ./install.sh"
+  fi
+  if [[ -f "$HOME_DIR/.config/hypr/hyprland.conf" ]]; then
+    if grep -q 'kakaotalk\.conf' "$HOME_DIR/.config/hypr/hyprland.conf"; then
+      ok "hyprland.conf sources kakaotalk.conf"
+    else
+      fail "hyprland.conf does not source kakaotalk.conf — run ./install.sh"
+    fi
   fi
 else
-  info "hyprctl check skipped (no active HYPRLAND_INSTANCE_SIGNATURE)"
+  info "Generic Wayland/X11 session (no Hyprland/Niri config detected)"
 fi
 
-if [[ -x "$HOME_DIR/.local/bin/omarchy-kakaotalk-clip-bridge" ]]; then
+if [[ -x "$HOME_DIR/.local/bin/omarchy-kakaotalk-clip-bridge" ]] || command -v omarchy-kakaotalk-clip-bridge >/dev/null 2>&1; then
   ok "Wayland PNG->BMP clipboard bridge installed (Ctrl+V image paste)"
 else
   warn "omarchy-kakaotalk-clip-bridge missing — run ./install.sh for Ctrl+V PNG image paste"
@@ -121,13 +186,14 @@ else
 fi
 
 echo
-echo "=== 2. Bottle, Runner & Memory Optimization ==="
+echo "=== 2. Prefix, Runner & Memory Optimization (backend=$BACKEND) ==="
 
 RUNNER_NAME=""
-if [[ -f "$BOTTLE_DIR/bottle.yml" ]]; then
-  ok "Bottle exists: $BOTTLE_DIR"
-  eval "$(
-    python3 - "$BOTTLE_DIR/bottle.yml" <<'PY'
+if [[ "$BACKEND" == "bottles" ]]; then
+  if [[ -f "$BOTTLE_DIR/bottle.yml" ]]; then
+    ok "Bottle exists: $BOTTLE_DIR"
+    eval "$(
+      python3 - "$BOTTLE_DIR/bottle.yml" <<'PY'
 import pathlib, shlex, sys, yaml
 data = yaml.safe_load(pathlib.Path(sys.argv[1]).read_text()) or {}
 params = data.get("Parameters") or {}
@@ -146,26 +212,43 @@ missing_disabled = [
 ]
 print(f"MISSING_DISABLED={shlex.quote(','.join(missing_disabled))}")
 PY
-  )"
+    )"
 
-  if [[ -n "$RUNNER_NAME" && -x "$BOTTLES_ROOT/runners/$RUNNER_NAME/bin/wine" ]]; then
-    ok "Runner installed: $RUNNER_NAME"
+    if [[ -n "$RUNNER_NAME" && -x "$RUNNERS_DIR/$RUNNER_NAME/bin/wine" ]]; then
+      ok "Runner installed: $RUNNER_NAME"
+    else
+      fail "Configured runner missing or not executable: ${RUNNER_NAME:-unset}"
+    fi
+
+    [[ "$BOTTLE_WAYLAND" == "False" ]] && ok "Bottle Wayland driver disabled (XWayland mode)" || fail "Bottle has wayland=True (breaks Fcitx5 XIM)"
+    [[ "$BOTTLE_RENDERER" == "gl" || "$BOTTLE_RENDERER" == "gdi" ]] && ok "Bottle renderer: $BOTTLE_RENDERER" || warn "Bottle renderer is '${BOTTLE_RENDERER:-unset}' (recommended: gl or gdi)"
+    [[ "$WAYLAND_INHERITED" == "0" ]] && ok "WAYLAND_DISPLAY not inherited by Bottle" || fail "WAYLAND_DISPLAY is still in Inherited_Environment_Variables"
+    [[ "$XMODIFIERS_INHERITED" == "1" ]] && ok "XMODIFIERS inherited by Bottle" || fail "XMODIFIERS missing from Inherited_Environment_Variables"
+
+    if [[ -z "$MISSING_DISABLED" ]]; then
+      ok "Unused Wine daemons/drivers disabled (winebth, winebus, winehid, wineusb, tabtip)"
+    else
+      warn "Some optional memory/bloat overrides missing in bottle.yml: $MISSING_DISABLED — run ./setup-bottle.sh"
+    fi
   else
-    fail "Configured runner missing or not executable: ${RUNNER_NAME:-unset}"
-  fi
-
-  [[ "$BOTTLE_WAYLAND" == "False" ]] && ok "Bottle Wayland driver disabled (XWayland mode)" || fail "Bottle has wayland=True (breaks Fcitx5 XIM)"
-  [[ "$BOTTLE_RENDERER" == "gl" || "$BOTTLE_RENDERER" == "gdi" ]] && ok "Bottle renderer: $BOTTLE_RENDERER" || warn "Bottle renderer is '${BOTTLE_RENDERER:-unset}' (recommended: gl or gdi)"
-  [[ "$WAYLAND_INHERITED" == "0" ]] && ok "WAYLAND_DISPLAY not inherited by Bottle" || fail "WAYLAND_DISPLAY is still in Inherited_Environment_Variables"
-  [[ "$XMODIFIERS_INHERITED" == "1" ]] && ok "XMODIFIERS inherited by Bottle" || fail "XMODIFIERS missing from Inherited_Environment_Variables"
-
-  if [[ -z "$MISSING_DISABLED" ]]; then
-    ok "Unused Wine daemons/drivers disabled (winebth, winebus, winehid, wineusb, tabtip)"
-  else
-    warn "Some optional memory/bloat overrides missing in bottle.yml: $MISSING_DISABLED — run ./setup-bottle.sh"
+    fail "Bottle '$BOTTLE_NAME' not found at $BOTTLE_DIR"
   fi
 else
-  fail "Bottle '$BOTTLE_NAME' not found at $BOTTLE_DIR"
+  if [[ -d "$BOTTLE_DIR/drive_c" ]]; then
+    ok "Standalone prefix exists: $BOTTLE_DIR"
+    if [[ -f "$BOTTLE_DIR/prefix.env" ]]; then
+      RUNNER_NAME="$(awk -F'=' '$1 == "RUNNER" { gsub(/^["'\'']|["'\'']$/, "", $2); print $2; exit }' "$BOTTLE_DIR/prefix.env")"
+      PREFIX_RENDERER="$(awk -F'=' '$1 == "RENDERER" { gsub(/^["'\'']|["'\'']$/, "", $2); print $2; exit }' "$BOTTLE_DIR/prefix.env")"
+      [[ "$PREFIX_RENDERER" == "gl" || "$PREFIX_RENDERER" == "gdi" ]] && ok "Prefix renderer: $PREFIX_RENDERER" || warn "Prefix renderer is '${PREFIX_RENDERER:-unset}'"
+    fi
+    if [[ -n "$RUNNER_NAME" && -x "$RUNNERS_DIR/$RUNNER_NAME/bin/wine" ]]; then
+      ok "Runner installed: $RUNNER_NAME"
+    else
+      fail "Configured runner missing or not executable: ${RUNNER_NAME:-unset}"
+    fi
+  else
+    fail "Standalone prefix '$BOTTLE_NAME' not found at $BOTTLE_DIR — run omarchy-kakaotalk-setup --install-kakaotalk"
+  fi
 fi
 
 if [[ -f "$BOTTLE_DIR/system.reg" ]]; then
@@ -185,13 +268,13 @@ if [[ -d "$BOTTLE_DIR/drive_c/windows/Fonts" ]]; then
   if [[ ${#arial_left[@]} -eq 0 ]]; then
     ok "Arial*.TTF quarantined (prevents RichEdit Korean tofu boxes)"
   else
-    warn "Arial*.TTF still present in Fonts/ (${#arial_left[@]} files) — run ./setup-bottle.sh"
+    warn "Arial*.TTF still present in Fonts/ (${#arial_left[@]} files) — run setup-bottle.sh"
   fi
 
   if [[ -s "$BOTTLE_DIR/drive_c/windows/Fonts/NotoEmoji-Regular.ttf" ]]; then
     ok "Vector NotoEmoji-Regular.ttf installed (renders Unicode emojis in Win32 GDI)"
   else
-    warn "NotoEmoji-Regular.ttf missing (Unicode emojis may render as tofu boxes) — run ./setup-bottle.sh"
+    warn "NotoEmoji-Regular.ttf missing (Unicode emojis may render as tofu boxes) — run setup-bottle.sh"
   fi
 fi
 
@@ -200,18 +283,18 @@ if [[ -f "$BOTTLE_DIR/user.reg" ]]; then
   if [[ -n "$repl_font" ]]; then
     ok "Wine font replacement active: Arial -> $repl_font"
   else
-    warn "No Arial font replacement found in user.reg — run ./setup-bottle.sh"
+    warn "No Arial font replacement found in user.reg — run setup-bottle.sh"
   fi
 fi
 
 echo
 echo "=== 3. NLM (Network List Manager) & Networking ==="
 
-if [[ -n "$RUNNER_NAME" && -d "$BOTTLES_ROOT/runners/$RUNNER_NAME" ]]; then
+if [[ -n "$RUNNER_NAME" && -d "$RUNNERS_DIR/$RUNNER_NAME" ]]; then
   missing_net_dlls=()
   for dll in netprofm.dll nsi.dll iphlpapi.dll secur32.dll schannel.dll; do
-    if [[ ! -f "$BOTTLES_ROOT/runners/$RUNNER_NAME/lib/wine/i386-windows/$dll" && \
-          ! -f "$BOTTLES_ROOT/runners/$RUNNER_NAME/lib/wine/x86_64-windows/$dll" ]]; then
+    if [[ ! -f "$RUNNERS_DIR/$RUNNER_NAME/lib/wine/i386-windows/$dll" && \
+          ! -f "$RUNNERS_DIR/$RUNNER_NAME/lib/wine/x86_64-windows/$dll" ]]; then
       missing_net_dlls+=("$dll")
     fi
   done
@@ -264,11 +347,9 @@ kakao_pid="$(pgrep -f 'KakaoTalk(\.exe|UI\.exe)' 2>/dev/null | head -n1 || true)
 if [[ -n "$kakao_pid" ]]; then
   ok "KakaoTalk running (PID $kakao_pid)"
 
-  # Check live memory & unwanted daemons
   python3 - "$BOTTLE_DIR" <<'PY'
-import glob, os, sys
+import glob, sys
 
-bottle_dir = sys.argv[1]
 tot_pss = tot_rss = 0
 procs = []
 unwanted = []
@@ -310,7 +391,7 @@ for p in glob.glob("/proc/[0-9]*"):
 print(f"[INFO] Live Wine footprint ({len(procs)} procs): PSS={tot_pss/1024:.1f} MiB, RSS={tot_rss/1024:.1f} MiB")
 if unwanted or winebus_loaded:
     bad = unwanted + (["winebus/winebth"] if winebus_loaded else [])
-    print(f"[WARN] Unoptimized Wine components still loaded: {', '.join(bad)} (restart KakaoTalk after ./setup-bottle.sh)")
+    print(f"[WARN] Unoptimized Wine components still loaded: {', '.join(bad)} (restart KakaoTalk after setup)")
 else:
     print("[OK]   No tabtip.exe or winebus/winebth drivers loaded")
 
@@ -342,45 +423,34 @@ fi
 echo
 echo "=== 5. Disk Usage & Soda Runner Updates ==="
 
-if [[ -d "$BOTTLES_ROOT" ]]; then
-  for sub in bottles runners temp templates backups; do
-    if [[ -d "$BOTTLES_ROOT/$sub" ]]; then
-      sz="$(du -sh "$BOTTLES_ROOT/$sub" 2>/dev/null | awk '{print $1}')"
-      info "Disk ~/.local/share/bottles/$sub: $sz"
+if [[ -d "$DATA_ROOT" ]]; then
+  for sub in prefixes bottles runners temp templates backups; do
+    if [[ -d "$DATA_ROOT/$sub" ]]; then
+      sz="$(du -sh "$DATA_ROOT/$sub" 2>/dev/null | awk '{print $1}')"
+      info "Disk $DATA_ROOT/$sub: $sz"
     fi
   done
 
-  if [[ -d "$BOTTLES_ROOT/temp" ]]; then
-    temp_mb="$(( $(du -sk "$BOTTLES_ROOT/temp" 2>/dev/null | awk '{print $1}') / 1024 ))"
+  if [[ -d "$DATA_ROOT/temp" ]]; then
+    temp_mb="$(( $(du -sk "$DATA_ROOT/temp" 2>/dev/null | awk '{print $1}') / 1024 ))"
     if (( temp_mb >= 100 )); then
-      warn "Bottles temp cache holds ${temp_mb} MiB — reclaim with ./setup-bottle.sh --prune-cache"
+      warn "Temp cache holds ${temp_mb} MiB — reclaim with omarchy-kakaotalk-setup --prune-cache"
     fi
   fi
 
-  if [[ -d "$BOTTLES_ROOT/runners" ]]; then
-    runner_cnt="$(find "$BOTTLES_ROOT/runners" -maxdepth 1 -mindepth 1 -type d -name 'soda-*' | wc -l)"
+  if [[ -d "$RUNNERS_DIR" ]]; then
+    runner_cnt="$(find "$RUNNERS_DIR" -maxdepth 1 -mindepth 1 -type d -name 'soda-*' | wc -l)"
     if (( runner_cnt > 1 )); then
-      warn "$runner_cnt Soda runners installed (~1 GiB each) — clean unused with ./setup-bottle.sh --prune-runners"
+      warn "$runner_cnt Soda runners installed (~1 GiB each) — clean unused with omarchy-kakaotalk-setup --prune-runners"
     fi
   fi
 fi
 
 if [[ "$CHECK_UPDATE" -eq 1 ]]; then
   if [[ -x "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/setup-bottle.sh" ]]; then
-    bash "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/setup-bottle.sh" --home "$HOME_DIR" --bottle "$BOTTLE_NAME" --check-runner-update || warn "Could not query Bottles Soda catalog"
-  elif command -v python3 >/dev/null 2>&1 && [[ -d /usr/share/bottles ]]; then
-    HOME="$HOME_DIR" PYTHONPATH=/usr/share/bottles python3 - "$RUNNER_NAME" <<'PY' || warn "Could not query Bottles Soda catalog"
-import sys
-from bottles.backend.managers.manager import Manager
-cur = sys.argv[1]
-m = Manager(g_settings=None, check_connection=True, is_cli=True)
-cat = m.component_manager.fetch_catalog().get("wine", {})
-key = lambda s: [(0, int(p)) if p.isdigit() else (1, p) for p in s.replace("-", ".").split(".")]
-sodas = {k: v for k, v in cat.items() if k.startswith("soda-11.")}
-stable = sorted([k for k, v in sodas.items() if v.get("Channel") == "stable"], key=key)
-exp = sorted(sodas.keys(), key=key)
-print(f"[INFO] Catalog latest Soda 11: stable={stable[-1] if stable else 'none'}, experimental={exp[-1] if exp else 'none'} (current={cur or 'none'})")
-PY
+    bash "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/setup-bottle.sh" --home "$HOME_DIR" --backend "$BACKEND" --bottle "$BOTTLE_NAME" --check-runner-update || warn "Could not query Soda catalog"
+  elif command -v omarchy-kakaotalk-setup >/dev/null 2>&1; then
+    omarchy-kakaotalk-setup --home "$HOME_DIR" --backend "$BACKEND" --bottle "$BOTTLE_NAME" --check-runner-update || warn "Could not query Soda catalog"
   fi
 fi
 

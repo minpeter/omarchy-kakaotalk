@@ -1,0 +1,51 @@
+// Niri window rules for KakaoTalk (Wine/XWayland) and Fcitx5 XIM popups.
+// Installed by omarchy-kakaotalk (https://github.com/minpeter/omarchy-kakaotalk).
+
+// Fcitx5 XWayland/XIM popups (preedit, candidate list, layout indicator)
+// should float without stealing focus or decorations.
+window-rule {
+    match app-id=r#"^fcitx$"#
+    open-floating true
+    open-focused false
+    focus-ring {
+        off
+    }
+    border {
+        off
+    }
+    shadow {
+        off
+    }
+}
+
+// Open KakaoTalk main/login windows floating at their natural Win32 size
+// so Niri's scrolling column does not pad fixed-size views with blank margins.
+// (Use Niri's toggle-window-floating binding anytime to tile chat windows.)
+window-rule {
+    match app-id=r#"^(steam_proton|kakaotalk\.exe|kakaotalkui\.exe)$"# title=r#"^KakaoTalk$"#
+    open-floating true
+}
+
+// Untitled Wine/KakaoTalk context menus, stickers, and notification popups
+// should open floating at their requested size without compositor frames.
+window-rule {
+    match app-id=r#"^(steam_proton|kakaotalk\.exe|kakaotalkui\.exe)$"# title=r#"^$"#
+    open-floating true
+    open-focused false
+    focus-ring {
+        off
+    }
+    border {
+        off
+    }
+    shadow {
+        off
+    }
+}
+
+// Keep Wine system tray / desktop shell helpers floating without stealing focus.
+window-rule {
+    match app-id=r#"^(steam_proton|kakaotalk\.exe|kakaotalkui\.exe)$"# title=r#"^(Wine System Tray|Default - Wine desktop)$"#
+    open-floating true
+    open-focused false
+}

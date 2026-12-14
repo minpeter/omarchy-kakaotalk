@@ -207,7 +207,8 @@ test_launcher_and_bottle_optimizations() {
     assert_contains "$mod" "$ROOT/setup-bottle.sh"
   done
   assert_contains 'WINEDEBUG' "$ROOT/bin/omarchy-kakaotalk"
-  assert_contains 'fetch_catalog' "$ROOT/setup-bottle.sh"
+  assert_contains 'index.yml' "$ROOT/setup-bottle.sh"
+  assert_contains 'md5sum' "$ROOT/setup-bottle.sh"
   assert_contains '--reflink=auto' "$ROOT/setup-bottle.sh"
 
   # Ensure critical NLM/networking modules are never disabled.
@@ -281,6 +282,94 @@ EOF
   pass "doctor.sh verifies Hyprland, Fcitx5, Bottle optimizations, and NLM"
 }
 
+test_niri_and_vanilla_hyprland_install() {
+  local home_niri home_hypr
+  home_niri="$(mktemp_dir)"
+  mkdir -p "$home_niri/.config/niri"
+  printf 'layout {\n    gaps 8\n}\n' >"$home_niri/.config/niri/config.kdl"
+
+  bash "$INSTALL_SH" --home "$home_niri" --skip-reload
+  assert_file_exists "$home_niri/.config/niri/kakaotalk.kdl"
+  assert_file_equals "$ROOT/niri/kakaotalk.kdl" "$home_niri/.config/niri/kakaotalk.kdl"
+  assert_count 'include "kakaotalk.kdl"' "$home_niri/.config/niri/config.kdl" 1
+  assert_file_exists "$home_niri/.config/fcitx5/conf/xim.conf"
+
+  # Idempotent rerun for Niri.
+  bash "$INSTALL_SH" --home "$home_niri" --skip-reload
+  assert_count 'include "kakaotalk.kdl"' "$home_niri/.config/niri/config.kdl" 1
+
+  # Vanilla Hyprland (hyprland.conf without hyprland.lua).
+  home_hypr="$(mktemp_dir)"
+  mkdir -p "$home_hypr/.config/hypr"
+  printf 'monitor=,preferred,auto,1\n' >"$home_hypr/.config/hypr/hyprland.conf"
+
+  bash "$INSTALL_SH" --home "$home_hypr" --skip-reload
+  assert_file_exists "$home_hypr/.config/hypr/kakaotalk.conf"
+  assert_file_equals "$ROOT/hypr/kakaotalk.conf" "$home_hypr/.config/hypr/kakaotalk.conf"
+  assert_count 'source = ~/.config/hypr/kakaotalk.conf' "$home_hypr/.config/hypr/hyprland.conf" 1
+
+  # Idempotent rerun for Vanilla Hyprland.
+  bash "$INSTALL_SH" --home "$home_hypr" --skip-reload
+  assert_count 'source = ~/.config/hypr/kakaotalk.conf' "$home_hypr/.config/hypr/hyprland.conf" 1
+
+  pass "Niri and vanilla Hyprland auto-detection and idempotency"
+}
+
+test_standalone_backend_and_pkgbuild() {
+  local home prefix runner out
+  home="$(mktemp_dir)"
+
+  # Clean home defaults to standalone backend (zero Bottles needed).
+  out="$(bash "$SETUP_BOTTLE_SH" --home "$home" --dry-run)"
+  grep -F 'backend: standalone (auto)' <<<"$out" >/dev/null || fail "clean home should default to standalone backend"
+
+  # Mock standalone prefix + Niri passes doctor with 0 failures.
+  mkdir -p "$home/.config/niri"
+  printf 'layout {}\n' >"$home/.config/niri/config.kdl"
+  bash "$INSTALL_SH" --home "$home" --skip-reload
+
+  prefix="$home/.local/share/omarchy-kakaotalk/prefixes/KakaoTalk"
+  runner="$home/.local/share/omarchy-kakaotalk/runners/soda-11.0-10"
+  mkdir -p "$prefix/drive_c/windows/Fonts" "$runner/bin" "$runner/lib/wine/i386-windows"
+  printf 'RUNNER="soda-11.0-10"\nRENDERER="gl"\nFONT="Noto Sans CJK KR Medium"\n' >"$prefix/prefix.env"
+  printf 'ttf' >"$prefix/drive_c/windows/Fonts/NotoEmoji-Regular.ttf"
+  printf '#!/usr/bin/env bash\nexit 0\n' >"$runner/bin/wine"
+  chmod +x "$runner/bin/wine"
+  for dll in netprofm.dll nsi.dll iphlpapi.dll secur32.dll schannel.dll; do
+    : >"$runner/lib/wine/i386-windows/$dll"
+  done
+  cat >"$prefix/system.reg" <<'EOF'
+[Software\\Classes\\CLSID\\{DCB00C01-570F-4A9B-8D69-199FDBA5723B}\\InprocServer32]
+@="C:\\windows\\system32\\netprofm.dll"
+
+[System\\ControlSet001\\Services\\nsiproxy]
+"Start"=dword:00000002
+
+[System\\ControlSet001\\Services\\NDIS]
+"Start"=dword:00000002
+EOF
+  cat >"$prefix/user.reg" <<'EOF'
+[Software\\Wine\\Fonts\\Replacements]
+"Arial"="Noto Sans CJK KR Medium"
+EOF
+
+  out="$(HYPRLAND_INSTANCE_SIGNATURE='' NIRI_SOCKET='' "$home/.local/bin/omarchy-kakaotalk" --doctor --home "$home")"
+  grep -F 'backend=standalone' <<<"$out" >/dev/null || fail "doctor did not detect standalone backend"
+  grep -F 'niri/kakaotalk.kdl installed' <<<"$out" >/dev/null || fail "doctor missed niri config check"
+  grep -F '0 failures' <<<"$out" >/dev/null || fail "healthy mock standalone+niri setup should pass doctor"
+
+  # Validate PKGBUILD, LICENSE, and clip-bridge multi-compositor support.
+  assert_file_exists "$ROOT/LICENSE"
+  assert_contains 'MIT License' "$ROOT/LICENSE"
+  assert_file_exists "$ROOT/PKGBUILD"
+  bash -n "$ROOT/PKGBUILD" || fail "PKGBUILD syntax error"
+  bash -n "$ROOT/omarchy-kakaotalk.install" || fail "omarchy-kakaotalk.install syntax error"
+  assert_contains 'NIRI_SOCKET' "$ROOT/bin/omarchy-kakaotalk-clip-bridge"
+  assert_contains 'SWAYSOCK' "$ROOT/bin/omarchy-kakaotalk-clip-bridge"
+
+  pass "standalone backend, Niri doctor, PKGBUILD syntax, and multi-compositor clip-bridge"
+}
+
 test_fresh_install_and_idempotency
 test_existing_xim_and_symlinks
 test_reload_only_restarts_fcitx5_when_xim_changes
@@ -288,3 +377,5 @@ test_setup_bottle_options_and_passthrough
 test_hypr_module_covers_windows_and_shortcuts
 test_launcher_and_bottle_optimizations
 test_doctor_checks_bottle_and_nlm
+test_niri_and_vanilla_hyprland_install
+test_standalone_backend_and_pkgbuild

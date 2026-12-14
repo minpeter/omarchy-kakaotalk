@@ -1,37 +1,59 @@
 # omarchy-kakaotalk
 
-Omarchy에서 Windows 카카오톡을 **Bottles + Soda + XWayland + Fcitx5**로 사용하면서 얻은 설정·문제 해결 노하우.
-실제로 사용 중인 컴퓨터에서 설정을 추출하고, 화면 갱신 지연과 작은 빈 창 문제를 해결한 과정을 정리했다.
+Arch Linux 계열(Omarchy, Vanilla Arch, CachyOS, EndeavourOS — Hyprland, Niri, Sway, KDE, GNOME)에서 Windows 카카오톡을 **스탠드얼론 Soda 11(Bottles/AUR 불필요) + XWayland + Fcitx5**로 쾌적하게 실행하기 위한 오픈소스 설정·래퍼·문제 해결 모음.
 
-**설정 확인일: 2026-12-14** (초기 기록 2026-09-16). 공식 카카오톡 Linux 클라이언트나 Omarchy 공식 설치 프로그램은 아니다.
-실행 파일·로그인된 Bottle은 배포하지 않으며, 호스트 설정 모듈(`hypr/kakaotalk.lua`, `fcitx5/conf/xim.conf`), 실행 래퍼(`bin/omarchy-kakaotalk`), 진단 도구(`doctor.sh`), 그리고 멱등 적용 스크립트(`install.sh`, `setup-bottle.sh`)를 제공한다.
+> **면책 및 라이선스 (MIT)**: 이 저장소는 공식 카카오톡 Linux 클라이언트나 Kakao Corp.·Omarchy 공식 프로젝트가 아닌 **비공식 오픈소스 설정 스크립트**([LICENSE](LICENSE))입니다. 카카오톡 바이너리·아이콘·독점 글꼴·로그인된 prefix는 포함하거나 재배포하지 않으며, 사용자가 직접 `setup` 명령을 실행할 때 공식 다운로드 서버(`app-pc.kakaocdn.net`) 및 Soda 11 GitHub Release에서 내려받아 로컬 사용자 디렉터리에 구성합니다. KakaoTalk 및 관련 상표는 각 권리자(Kakao Corp.)의 자산입니다.
 
-## 빠른 적용
+**설정 확인일: 2026-12-14** (초기 기록 2026-09-16).
 
-### 1. 호스트 Hyprland + Fcitx5 + 런처만 적용
+## 빠른 설치
+
+### 방법 A: Arch 공용 `PKGBUILD` (`makepkg -si`, Bottles/AUR 불필요 — 권장)
+
+Vanilla Arch 등에서는 `/etc/pacman.conf`의 `[multilib]` 저장소가 활성화되어 있어야 32비트 라이브러리(`lib32-*`)가 설치된다. (Omarchy·CachyOS·EndeavourOS는 기본 활성화.)
 
 ```bash
-./install.sh
+git clone https://github.com/minpeter/omarchy-kakaotalk.git
+cd omarchy-kakaotalk
+makepkg -si
+
+# 1) 현재 컴포지터(Omarchy Hyprland / Vanilla Hyprland / Niri / 일반 DE) + Fcitx5 XIM 설정
+omarchy-kakaotalk-install
+
+# 2) 스탠드얼론 Soda 11 다운로드 + 프리픽스 최적화 + 공식 KakaoTalk 설치
+omarchy-kakaotalk-setup --install-kakaotalk --font-weight medium
+
+# 3) 실행 및 상태 진단
+omarchy-kakaotalk
+omarchy-kakaotalk --doctor --check-update --network-check
 ```
 
-### 2. Bottle 생성·카카오톡 설치까지 한 번에 구성 (권장)
+`pacman -Rns omarchy-kakaotalk`으로 패키지 파일을 깔끔하게 제거할 수 있다.
+
+### 방법 B: 저장소에서 직접 실행 (기존 Bottles prefix 자동 호환)
 
 ```bash
+# 호스트 컴포지터 + Fcitx5 + ~/.local/bin 런처만 적용
+./install.sh
+
+# 프리픽스 생성·최적화·카카오톡 설치까지 한 번에 구성
 ./install.sh --setup-bottle --install-kakaotalk --font-weight medium
 ```
 
-글꼴 굵기·DPI·실행기 업데이트·디스크 정리는 필요에 따라 선택할 수 있다:
+기존 `~/.local/share/bottles/bottles/KakaoTalk`이 있는 Omarchy 사용자는 `--backend auto`(기본값)가 기존 Bottles prefix를 자동 감지해 로그인·대화 데이터를 그대로 유지한다. 신규 설치는 Bottles 없이 `~/.local/share/omarchy-kakaotalk/`에 스탠드얼론 Soda 11로 구성된다.
 
-- `--font-weight regular` (`Noto Sans CJK KR DemiLight`)
-- `--font-weight medium` (`Noto Sans CJK KR Medium`, 기본값)
-- `--font-weight bold` (`Noto Sans CJK KR Black`)
+주요 옵션 (`omarchy-kakaotalk-setup` / `./setup-bottle.sh`):
+
+- `--backend auto|standalone|bottles` (기본 `auto`: 기존 Bottles가 있으면 유지, 신규 설치는 Bottles 없는 `standalone`)
+- `--compositor auto|omarchy|hyprland|niri|none` (`install.sh` 컴포지터 수동 지정)
+- `--font-weight regular` (`Noto Sans CJK KR DemiLight`) / `medium` (`Noto Sans CJK KR Medium`, 기본) / `bold` (`Noto Sans CJK KR Black`)
 - `--font-family "<이름>"` (직접 글꼴 패밀리 지정)
 - `--renderer auto|gl|gdi` (기본 `auto`: 하드웨어 GPU는 `gl`, `llvmpipe` 등 소프트웨어 GL 환경은 자동으로 `gdi` 선택)
 - `--dpi 134` (HiDPI 모니터에서 작게 보일 때)
-- `--check-runner-update` / `--update-runner` (`--runner-channel auto|stable|experimental`로 Soda 11 업데이트 확인 및 자동 CoW 백업 후 안전 전환)
-- `--prune` (`--prune-cache` + `--prune-runners`: Bottles `temp/` 캐시와 미사용 구버전 `soda-*` 실행기 정리)
+- `--check-runner-update` / `--update-runner` (`--runner-channel auto|stable|experimental`로 Soda 11 업데이트 확인, MD5 검증 및 자동 CoW 백업 후 안전 전환)
+- `--prune` (`--prune-cache` + `--prune-runners`: 임시 다운로드 아카이브 및 미사용 구버전 `soda-*` 실행기 정리)
 
-### 3. 상태 진단 (`doctor`)
+### 상태 진단 (`doctor`)
 
 ```bash
 omarchy-kakaotalk --doctor --check-update --network-check
@@ -39,22 +61,25 @@ omarchy-kakaotalk --doctor --check-update --network-check
 ./doctor.sh --check-update --network-check
 ```
 
-Hyprland 설정 오류, Fcitx5 XIM(`UseOnTheSpot=True`), Bottle 메모리/드라이버 최적화, Windows **NLM**(Network List Manager: `netprofm.dll` COM 등록 + `nsiproxy`/`NDIS` 활성 상태), 실시간 PSS/RSS 메모리·`wineserver` CPU, 디스크 사용량과 Soda 11 최신 버전을 한 번에 점검한다.
+컴포지터 설정(Omarchy `kakaotalk.lua`, Vanilla Hyprland `kakaotalk.conf`, Niri `kakaotalk.kdl` + `xwayland-satellite`), Fcitx5 XIM(`UseOnTheSpot=True`), 프리픽스 메모리/드라이버 최적화, Windows **NLM**(Network List Manager: `netprofm.dll` COM 등록 + `nsiproxy`/`NDIS` 활성 상태), 실시간 PSS/RSS 메모리·`wineserver` CPU, 디스크 사용량과 Soda 11 최신 버전을 한 번에 점검한다.
 
-`install.sh`는 다음을 멱등적으로 적용한다 (`--home DIR`, `--skip-reload`, `--setup-bottle ...` 지원):
+## 업스트림 기여 현황
 
-- `hypr/kakaotalk.lua` → `~/.config/hypr/kakaotalk.lua` 복사 및 `~/.config/hypr/hyprland.lua`에 `require("hypr.kakaotalk")` 추가
+이 저장소의 임시 우회(workaround) 중 범용적으로 도움이 되는 항목은 업스트림에 직접 기여/리포트하고 있다:
+
+- **Omarchy (`omacom/omarchy`)**:
+  - [PR #23173](https://github.com/omacom/omarchy/pull/23173): Fcitx5 XWayland/XIM 팝업(`class = "^fcitx$"`) 기본 `float`/`no_focus`/무장식/`hyprbars:no_bar` 규칙 추가
+  - [PR #18749](https://github.com/omacom/omarchy/pull/18749): 플로팅 워크스페이스에서 자체 플로팅 다이얼로그·팝업 크기 보존 (`float = false` + `window.open_early`)
+- **Wine (`bugs.winehq.org`)**:
+  - [docs/upstream-wine-reports.md](docs/upstream-wine-reports.md): `winex11.drv` Wayland `image/png` → `CF_DIB` 변환(Bug #37418) 및 `winebth.sys` 비페어링 BLE 회전 MAC `Enum\WINEBTH` 폭증 리포트 초안
+
+`install.sh`는 다음을 멱등적으로 적용한다 (`--home DIR`, `--compositor ...`, `--skip-reload`, `--setup-bottle ...` 지원):
+
+- Omarchy Hyprland: `hypr/kakaotalk.lua` → `~/.config/hypr/kakaotalk.lua` 및 `hyprland.lua`에 `require("hypr.kakaotalk")`
+- Vanilla Hyprland: `hypr/kakaotalk.conf` → `~/.config/hypr/kakaotalk.conf` 및 `hyprland.conf`에 `source`
+- Niri: `niri/kakaotalk.kdl` → `~/.config/niri/kakaotalk.kdl` 및 `config.kdl`에 `include "kakaotalk.kdl"`
 - `fcitx5/conf/xim.conf` → `~/.config/fcitx5/conf/xim.conf`에 `UseOnTheSpot=True` 병합
-- `bin/omarchy-kakaotalk` → `~/.local/bin/omarchy-kakaotalk`, `bin/omarchy-kakaotalk-clip-bridge` → `~/.local/bin/omarchy-kakaotalk-clip-bridge` (Wayland `image/png` 스크린샷 → `image/bmp` 자동 변환으로 카카오톡 `Ctrl+V` 이미지 붙여넣기 지원), 및 `doctor.sh` → `~/.local/bin/omarchy-kakaotalk-doctor` 설치
-- `hyprctl reload` 실행, `xim.conf`가 바뀐 경우에만 `omarchy-fcitx5.service` 재시작 (실행 중인 카카오톡은 XIM 재연결을 위해 재시작 필요)
-
-`setup-bottle.sh`는 다음을 멱등적으로 구성한다 (기존 Bottle의 로그인·대화 데이터는 건드리지 않음):
-
-- Bottles 컴포넌트 카탈로그(동기 조회)에서 Soda 11 실행기 확보 및 `KakaoTalk` Bottle 생성/업데이트 (`--update-runner`로 실행기 전환 시 `~/.local/share/bottles/backups/`에 `0700` CoW 스냅샷 자동 백업 후 `wineboot -u` 수행)
-- `dxvk/vkd3d/d7vk/wayland=false`, `renderer=gl`, `WINEDEBUG=-all`, `WAYLAND_DISPLAY` 상속 차단, `XMODIFIERS` 상속 허용
-- 미사용 Wine 드라이버/데몬(`winebth.sys`, `winebus.sys`, `winehid.sys`, `wineusb.sys`, `tabtip.exe`) DLL override 및 서비스 `Start=4` 비활성화 (`nsiproxy`, `NDIS`, `netprofm.dll`은 유지해 NLM 네트워크 재연결 보장)
-- `NotoSansCJK-*.ttc` / `NotoColorEmoji.ttf` 복사 및 `Arial*.TTF` 격리(`drive_c/windows/Fonts.disabled/`) + `HKCU\Software\Wine\Fonts\Replacements` 적용으로 **채팅 입력창 한글 두부 깨짐(`□□□`) 해결**
-- `--install-kakaotalk` 시 공식 `KakaoTalk_Setup.exe` 무인 설치(`/S`), 아이콘 추출 및 `~/.local/share/applications/kakaotalk.desktop` 등록
+- CLI 런처 (`omarchy-kakaotalk`, `omarchy-kakaotalk-clip-bridge`, `omarchy-kakaotalk-doctor`, `omarchy-kakaotalk-setup`) — `clip-bridge`는 Hyprland·Niri·Sway 포커스 감지 지원
 
 테스트:
 

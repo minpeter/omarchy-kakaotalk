@@ -7,9 +7,10 @@ set -euo pipefail
 #
 # Modes:
 #   (default)     One-shot bridge (called on Hyprland window.active into KakaoTalk)
-#   --if-active   One-shot bridge only when the currently active Hyprland window is KakaoTalk
+#   --if-active   One-shot bridge only when the currently active window is KakaoTalk
+#                 (supports Hyprland, Niri, and Sway)
 #   --watch       Event-driven wl-paste watcher (0% idle CPU) so screenshots taken
-#                 while ALREADY focused in KakaoTalk (e.g. Print / omasnap) paste immediately
+#                 while ALREADY focused in KakaoTalk paste immediately
 
 MODE="oneshot"
 case "${1:-}" in
@@ -35,11 +36,46 @@ if [[ "$MODE" == "watch" ]]; then
   exec wl-paste --type image/png --watch "$SELF" --if-active
 fi
 
+focused_window_pid() {
+  local pid=""
+  if [[ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]] && command -v hyprctl >/dev/null 2>&1; then
+    pid="$(hyprctl activewindow -j 2>/dev/null | sed -n 's/.*"pid":[[:space:]]*\([0-9][0-9]*\).*/\1/p' | head -n1 || true)"
+  elif [[ -n "${NIRI_SOCKET:-}" ]] && command -v niri >/dev/null 2>&1; then
+    pid="$(niri msg -j focused-window 2>/dev/null | sed -n 's/.*"pid":[[:space:]]*\([0-9][0-9]*\).*/\1/p' | head -n1 || true)"
+  elif [[ -n "${SWAYSOCK:-}" ]] && command -v swaymsg >/dev/null 2>&1; then
+    pid="$(swaymsg -t get_tree 2>/dev/null | python3 -c '
+import json, sys
+def find(n):
+    if n.get("focused") and n.get("pid"):
+        return n["pid"]
+    for k in ("nodes", "floating_nodes"):
+        for c in n.get(k) or []:
+            r = find(c)
+            if r:
+                return r
+    return None
+try:
+    p = find(json.load(sys.stdin))
+    if p: print(p)
+except Exception:
+    pass
+' 2>/dev/null || true)"
+  fi
+  printf '%s\n' "$pid"
+}
+
 if [[ "$MODE" == "if-active" ]]; then
-  command -v hyprctl >/dev/null 2>&1 || exit 0
-  pid="$(hyprctl activewindow -j 2>/dev/null | sed -n 's/.*"pid":[[:space:]]*\([0-9][0-9]*\).*/\1/p' | head -n1 || true)"
-  [[ -n "$pid" && -r "/proc/$pid/cmdline" ]] || exit 0
-  tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null | grep -qE 'KakaoTalk(UI)?\.exe' || exit 0
+  pid="$(focused_window_pid)"
+  if [[ -n "$pid" && -r "/proc/$pid/cmdline" ]]; then
+    tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null | grep -qE 'KakaoTalk(UI)?\.exe' || exit 0
+  elif [[ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" || -n "${NIRI_SOCKET:-}" || -n "${SWAYSOCK:-}" ]]; then
+    # Compositor is known, but no KakaoTalk window is focused.
+    exit 0
+  else
+    # Generic Wayland compositor (e.g. KDE/GNOME) without focused-PID IPC:
+    # only bridge when KakaoTalk is actively running.
+    pgrep -f 'KakaoTalk(\.exe|UI\.exe)' >/dev/null 2>&1 || exit 0
+  fi
 fi
 
 types="$(wl-paste -l 2>/dev/null || true)"

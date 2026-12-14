@@ -3,21 +3,28 @@ set -euo pipefail
 
 HOME_DIR="$HOME"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ASSET_DIR="$SCRIPT_DIR"
+if [[ ! -d "$ASSET_DIR/fcitx5" && -d "/usr/share/omarchy-kakaotalk/fcitx5" ]]; then
+  ASSET_DIR="/usr/share/omarchy-kakaotalk"
+fi
+COMPOSITOR_MODE="auto"
 SKIP_RELOAD=0
 SETUP_BOTTLE=0
 BOTTLE_ARGS=()
 
 usage() {
   cat >&2 <<'EOF'
-usage: install.sh [--home DIR] [--skip-reload] [--setup-bottle [setup-bottle.sh args...]]
+usage: install.sh [--home DIR] [--compositor auto|omarchy|hyprland|niri|none] [--skip-reload] [--setup-bottle [setup-bottle.sh args...]]
 
-Installs Omarchy host integration for KakaoTalk:
-  - ~/.config/hypr/kakaotalk.lua + require("hypr.kakaotalk") in hyprland.lua
-  - ~/.config/fcitx5/conf/xim.conf (UseOnTheSpot=True)
-  - ~/.local/bin/omarchy-kakaotalk launcher
+Installs Linux host integration for KakaoTalk (Arch Linux / Omarchy / Hyprland / Niri / generic DE):
+  - Omarchy Hyprland: ~/.config/hypr/kakaotalk.lua + require("hypr.kakaotalk") in hyprland.lua
+  - Vanilla Hyprland: ~/.config/hypr/kakaotalk.conf + source line in hyprland.conf
+  - Niri:             ~/.config/niri/kakaotalk.kdl + include "kakaotalk.kdl" in config.kdl
+  - Fcitx5 XIM:       ~/.config/fcitx5/conf/xim.conf (UseOnTheSpot=True)
+  - CLI helpers:      ~/.local/bin/omarchy-kakaotalk{,-clip-bridge,-doctor,-setup} (when run from repo)
 
 Pass --setup-bottle to also run setup-bottle.sh (all following flags are forwarded,
-e.g. --font-weight regular|medium|bold, --dpi 134, --install-kakaotalk).
+e.g. --backend standalone|bottles, --font-weight regular|medium|bold, --dpi 134, --install-kakaotalk).
 EOF
   exit 2
 }
@@ -31,6 +38,11 @@ while [[ $# -gt 0 ]]; do
     --home)
       require_value "$@"
       HOME_DIR="$2"
+      shift 2
+      ;;
+    --compositor)
+      require_value "$@"
+      COMPOSITOR_MODE="$2"
       shift 2
       ;;
     --skip-reload)
@@ -57,6 +69,14 @@ done
   exit 2
 }
 
+case "$COMPOSITOR_MODE" in
+  auto|omarchy|hyprland|niri|none) ;;
+  *)
+    echo "error: unsupported --compositor '$COMPOSITOR_MODE' (use: auto, omarchy, hyprland, niri, none)" >&2
+    exit 2
+    ;;
+esac
+
 resolve_regular_file_target() {
   local path="$1"
   local target
@@ -76,8 +96,30 @@ resolve_regular_file_target() {
   printf '%s\n' "$target"
 }
 
-install_hypr_module() {
-  local src="$SCRIPT_DIR/hypr/kakaotalk.lua"
+detect_compositor() {
+  if [[ "$COMPOSITOR_MODE" != "auto" ]]; then
+    printf '%s\n' "$COMPOSITOR_MODE"
+    return 0
+  fi
+  if [[ -e "$HOME_DIR/.config/hypr/hyprland.lua" || -L "$HOME_DIR/.config/hypr/hyprland.lua" ]]; then
+    printf 'omarchy\n'
+  elif [[ -e "$HOME_DIR/.config/niri/config.kdl" || -L "$HOME_DIR/.config/niri/config.kdl" ]]; then
+    printf 'niri\n'
+  elif [[ -e "$HOME_DIR/.config/hypr/hyprland.conf" || -L "$HOME_DIR/.config/hypr/hyprland.conf" ]]; then
+    printf 'hyprland\n'
+  elif [[ -d "/usr/share/omarchy" ]] || command -v hyprctl >/dev/null 2>&1; then
+    printf 'omarchy\n'
+  elif command -v niri >/dev/null 2>&1; then
+    printf 'niri\n'
+  else
+    printf 'none\n'
+  fi
+}
+
+COMPOSITOR="$(detect_compositor)"
+
+install_hypr_lua_module() {
+  local src="$ASSET_DIR/hypr/kakaotalk.lua"
   local dst_dir="$HOME_DIR/.config/hypr"
   local dst="$dst_dir/kakaotalk.lua"
 
@@ -85,7 +127,64 @@ install_hypr_module() {
   cp -a "$src" "$dst"
 }
 
+install_hypr_conf_module() {
+  local src="$ASSET_DIR/hypr/kakaotalk.conf"
+  local dst_dir="$HOME_DIR/.config/hypr"
+  local dst="$dst_dir/kakaotalk.conf"
+  local config_path="$dst_dir/hyprland.conf"
+  local config tmp
+
+  mkdir -p "$dst_dir"
+  cp -a "$src" "$dst"
+
+  [[ -e "$config_path" || -L "$config_path" ]] || return 0
+  config="$(resolve_regular_file_target "$config_path")"
+
+  if grep -Eq '^[[:space:]]*source[[:space:]]*=[[:space:]]*(~|\$HOME|[^#]*)/\.config/hypr/kakaotalk\.conf([[:space:]]*(#.*)?)?$' "$config"; then
+    return 0
+  fi
+
+  tmp="$(mktemp "${config}.tmp.XXXXXX")"
+  if ! { cat "$config"; printf '\nsource = ~/.config/hypr/kakaotalk.conf\n'; } >"$tmp" ||
+    ! chmod --reference="$config" "$tmp" ||
+    ! mv -f "$tmp" "$config"; then
+    rm -f "$tmp"
+    return 1
+  fi
+}
+
+install_niri_module() {
+  local src="$ASSET_DIR/niri/kakaotalk.kdl"
+  local dst_dir="$HOME_DIR/.config/niri"
+  local dst="$dst_dir/kakaotalk.kdl"
+  local config_path="$dst_dir/config.kdl"
+  local config tmp
+
+  mkdir -p "$dst_dir"
+  cp -a "$src" "$dst"
+
+  [[ -e "$config_path" || -L "$config_path" ]] || return 0
+  config="$(resolve_regular_file_target "$config_path")"
+
+  if grep -Eq '^[[:space:]]*include[[:space:]]+"(\./)?kakaotalk\.kdl"' "$config"; then
+    return 0
+  fi
+
+  tmp="$(mktemp "${config}.tmp.XXXXXX")"
+  if ! { cat "$config"; printf '\ninclude "kakaotalk.kdl"\n'; } >"$tmp" ||
+    ! chmod --reference="$config" "$tmp" ||
+    ! mv -f "$tmp" "$config"; then
+    rm -f "$tmp"
+    return 1
+  fi
+}
+
 install_launcher() {
+  # When running from a Git checkout, install CLI helpers into ~/.local/bin.
+  # When installed system-wide via PKGBUILD (/usr/bin/omarchy-kakaotalk-*),
+  # $SCRIPT_DIR/bin does not exist and /usr/bin already provides the commands.
+  [[ -d "$SCRIPT_DIR/bin" ]] || return 0
+
   local dst_dir="$HOME_DIR/.local/bin"
   mkdir -p "$dst_dir"
 
@@ -102,6 +201,11 @@ install_launcher() {
   if [[ -f "$SCRIPT_DIR/doctor.sh" ]]; then
     cp -a "$SCRIPT_DIR/doctor.sh" "$dst_dir/omarchy-kakaotalk-doctor"
     chmod +x "$dst_dir/omarchy-kakaotalk-doctor"
+  fi
+
+  if [[ -f "$SCRIPT_DIR/setup-bottle.sh" ]]; then
+    cp -a "$SCRIPT_DIR/setup-bottle.sh" "$dst_dir/omarchy-kakaotalk-setup"
+    chmod +x "$dst_dir/omarchy-kakaotalk-setup"
   fi
 }
 
@@ -165,7 +269,7 @@ ensure_hyprland_require() {
 XIM_CHANGED=0
 
 ensure_fcitx5_xim() {
-  local src="$SCRIPT_DIR/fcitx5/conf/xim.conf"
+  local src="$ASSET_DIR/fcitx5/conf/xim.conf"
   local dst_dir="$HOME_DIR/.config/fcitx5/conf"
   local dst_path="$dst_dir/xim.conf"
   local target tmp
@@ -211,14 +315,29 @@ ensure_fcitx5_xim() {
   XIM_CHANGED=1
 }
 
-install_hypr_module
+case "$COMPOSITOR" in
+  omarchy)
+    install_hypr_lua_module
+    ensure_hyprland_require
+    ;;
+  hyprland)
+    install_hypr_conf_module
+    ;;
+  niri)
+    install_niri_module
+    ;;
+  none)
+    ;;
+esac
+
 install_launcher
-ensure_hyprland_require
 ensure_fcitx5_xim
 
 if [[ "$SKIP_RELOAD" -eq 0 ]]; then
-  if command -v hyprctl >/dev/null 2>&1; then
+  if [[ "$COMPOSITOR" == "omarchy" || "$COMPOSITOR" == "hyprland" ]] && command -v hyprctl >/dev/null 2>&1; then
     hyprctl reload >/dev/null || echo "warning: hyprctl reload failed" >&2
+  elif [[ "$COMPOSITOR" == "niri" ]] && command -v niri >/dev/null 2>&1 && [[ -n "${NIRI_SOCKET:-}" ]]; then
+    niri msg action load-config-file >/dev/null 2>&1 || true
   fi
   if [[ "$XIM_CHANGED" -eq 1 ]] && command -v systemctl >/dev/null 2>&1; then
     if systemctl --user is-active --quiet omarchy-fcitx5.service 2>/dev/null; then
@@ -230,5 +349,12 @@ if [[ "$SKIP_RELOAD" -eq 0 ]]; then
 fi
 
 if [[ "$SETUP_BOTTLE" -eq 1 ]]; then
-  bash "$SCRIPT_DIR/setup-bottle.sh" --home "$HOME_DIR" "${BOTTLE_ARGS[@]}"
+  if [[ -f "$SCRIPT_DIR/setup-bottle.sh" ]]; then
+    bash "$SCRIPT_DIR/setup-bottle.sh" --home "$HOME_DIR" "${BOTTLE_ARGS[@]}"
+  elif command -v omarchy-kakaotalk-setup >/dev/null 2>&1; then
+    omarchy-kakaotalk-setup --home "$HOME_DIR" "${BOTTLE_ARGS[@]}"
+  else
+    echo "error: setup-bottle.sh / omarchy-kakaotalk-setup not found" >&2
+    exit 1
+  fi
 fi

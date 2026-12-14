@@ -1,0 +1,20 @@
+post_install() {
+  cat <<'EOF'
+==> omarchy-kakaotalk installed.
+==> Complete per-user setup (compositor rules + standalone Soda 11 + KakaoTalk):
+      omarchy-kakaotalk-install
+      omarchy-kakaotalk-setup --install-kakaotalk
+==> Launch KakaoTalk:
+      omarchy-kakaotalk
+==> Diagnostics:
+      omarchy-kakaotalk --doctor
+EOF
+}
+
+post_upgrade() {
+  cat <<'EOF'
+==> omarchy-kakaotalk upgraded.
+==> Refresh per-user compositor config (if needed):
+      omarchy-kakaotalk-install
+EOF
+}
