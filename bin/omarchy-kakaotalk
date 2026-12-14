@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ "${1:-}" == "--doctor" ]]; then
+  shift
+  SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  if [[ -x "$SCRIPT_DIR/omarchy-kakaotalk-doctor" ]]; then
+    exec "$SCRIPT_DIR/omarchy-kakaotalk-doctor" "$@"
+  elif [[ -x "$SCRIPT_DIR/../doctor.sh" ]]; then
+    exec "$SCRIPT_DIR/../doctor.sh" "$@"
+  elif command -v omarchy-kakaotalk-doctor >/dev/null 2>&1; then
+    exec omarchy-kakaotalk-doctor "$@"
+  else
+    echo "error: omarchy-kakaotalk-doctor not found; reinstall with ./install.sh" >&2
+    exit 1
+  fi
+fi
+
+# Launch or restore KakaoTalk from tray in the configured Bottles prefix.
+BOTTLE_NAME="${OMARCHY_KAKAOTALK_BOTTLE:-KakaoTalk}"
+BOTTLES_ROOT="${XDG_DATA_HOME:-$HOME/.local/share}/bottles"
+BOTTLE_DIR="$BOTTLES_ROOT/bottles/$BOTTLE_NAME"
+
+if [[ ! -f "$BOTTLE_DIR/bottle.yml" ]]; then
+  echo "error: Bottle '$BOTTLE_NAME' not found at $BOTTLE_DIR" >&2
+  echo "hint: run ./setup-bottle.sh --install-kakaotalk first" >&2
+  exit 1
+fi
+
+find_kakaotalk_exe() {
+  local base="$1/drive_c"
+  local candidate
+  for candidate in \
+    "$base/users/steamuser/AppData/Local/Programs/Kakao/KakaoTalk/bin/KakaoTalkUI.exe" \
+    "$base/users/$USER/AppData/Local/Programs/Kakao/KakaoTalk/bin/KakaoTalkUI.exe" \
+    "$base/Program Files (x86)/Kakao/KakaoTalk/KakaoTalk.exe" \
+    "$base/Program Files/Kakao/KakaoTalk/KakaoTalk.exe"; do
+    if [[ -f "$candidate" ]]; then
+      printf '%s\n' "$candidate"
+      return 0
+    fi
+  done
+  find "$base" -maxdepth 6 \( -iname 'KakaoTalkUI.exe' -o -iname 'KakaoTalk.exe' \) -type f 2>/dev/null | head -n1
+}
+
+EXE_PATH="$(find_kakaotalk_exe "$BOTTLE_DIR")"
+if [[ -z "$EXE_PATH" ]]; then
+  echo "error: KakaoTalk executable not found in $BOTTLE_DIR" >&2
+  echo "hint: run ./setup-bottle.sh --install-kakaotalk" >&2
+  exit 1
+fi
+
+RUNNER_NAME="$(awk -F': *' '$1 == "Runner" { gsub(/^["'\'']|["'\'']$/, "", $2); print $2; exit }' "$BOTTLE_DIR/bottle.yml")"
+WINE_BIN=""
+if [[ -n "$RUNNER_NAME" && -x "$BOTTLES_ROOT/runners/$RUNNER_NAME/bin/wine" ]]; then
+  WINE_BIN="$BOTTLES_ROOT/runners/$RUNNER_NAME/bin/wine"
+fi
+
+# Start a single deduplicated event-driven PNG->BMP clipboard watcher (0% idle CPU)
+# so screenshots taken while already focused inside KakaoTalk paste with Ctrl+V.
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+CLIP_BRIDGE=""
+if [[ -x "$SCRIPT_DIR/omarchy-kakaotalk-clip-bridge" ]]; then
+  CLIP_BRIDGE="$SCRIPT_DIR/omarchy-kakaotalk-clip-bridge"
+elif command -v omarchy-kakaotalk-clip-bridge >/dev/null 2>&1; then
+  CLIP_BRIDGE="$(command -v omarchy-kakaotalk-clip-bridge)"
+fi
+if [[ -n "$CLIP_BRIDGE" && -n "${WAYLAND_DISPLAY:-}" ]]; then
+  nohup "$CLIP_BRIDGE" --watch </dev/null >/dev/null 2>&1 &
+fi
+
+# Always run Wine via XWayland with Fcitx5 XIM, clean host Qt/Wayland env,
+# and unused daemons/drivers disabled (keeping nsiproxy/ndis/netprofm for NLM).
+export XMODIFIERS="${XMODIFIERS:-@im=fcitx}"
+export DISPLAY="${DISPLAY:-:0}"
+unset WAYLAND_DISPLAY QT_QPA_PLATFORM QT_QPA_PLATFORMTHEME QT_IM_MODULE GDK_BACKEND ELECTRON_OZONE_PLATFORM_HINT OZONE_PLATFORM
+
+if [[ -n "$WINE_BIN" ]]; then
+  export WINEPREFIX="$BOTTLE_DIR"
+  export WINEDLLOVERRIDES="${WINEDLLOVERRIDES:-winebth.sys=;winebus.sys=;winehid.sys=;wineusb.sys=;tabtip.exe=;winemenubuilder=}"
+  export WINEDEBUG="${WINEDEBUG:--all}"
+  export vblank_mode="${vblank_mode:-0}"
+  export __GL_SYNC_TO_VBLANK="${__GL_SYNC_TO_VBLANK:-0}"
+  export QSG_RENDER_LOOP="${QSG_RENDER_LOOP:-threaded}"
+  export QSG_RHI_BACKEND="${QSG_RHI_BACKEND:-opengl}"
+  export QT_OPENGL="${QT_OPENGL:-desktop}"
+  export QT_QUICK_BACKEND="${QT_QUICK_BACKEND:-rhi}"
+  exec "$WINE_BIN" "$EXE_PATH" "$@"
+fi
+
+exec bottles-cli run -b "$BOTTLE_NAME" -e "$EXE_PATH" -- "$@"

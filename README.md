@@ -3,20 +3,58 @@
 Omarchy에서 Windows 카카오톡을 **Bottles + Soda + XWayland + Fcitx5**로 사용하면서 얻은 설정·문제 해결 노하우.
 실제로 사용 중인 컴퓨터에서 설정을 추출하고, 화면 갱신 지연과 작은 빈 창 문제를 해결한 과정을 정리했다.
 
-**설정 확인일: 2026-11-27** (초기 기록 2026-09-16). 공식 카카오톡 Linux 클라이언트나 Omarchy 공식 설치 프로그램은 아니다.
-실행 파일·로그인된 Bottle은 배포하지 않으며, 호스트 설정 모듈(`hypr/kakaotalk.lua`, `fcitx5/conf/xim.conf`)과 적용 스크립트(`install.sh`)만 제공한다.
+**설정 확인일: 2026-12-14** (초기 기록 2026-09-16). 공식 카카오톡 Linux 클라이언트나 Omarchy 공식 설치 프로그램은 아니다.
+실행 파일·로그인된 Bottle은 배포하지 않으며, 호스트 설정 모듈(`hypr/kakaotalk.lua`, `fcitx5/conf/xim.conf`), 실행 래퍼(`bin/omarchy-kakaotalk`), 진단 도구(`doctor.sh`), 그리고 멱등 적용 스크립트(`install.sh`, `setup-bottle.sh`)를 제공한다.
 
-## 빠른 적용 (호스트 Hyprland + Fcitx5 설정)
+## 빠른 적용
+
+### 1. 호스트 Hyprland + Fcitx5 + 런처만 적용
 
 ```bash
 ./install.sh
 ```
 
-`install.sh`는 다음을 멱등적으로 적용한다 (`--home DIR`, `--skip-reload` 지원):
+### 2. Bottle 생성·카카오톡 설치까지 한 번에 구성 (권장)
+
+```bash
+./install.sh --setup-bottle --install-kakaotalk --font-weight medium
+```
+
+글꼴 굵기·DPI·실행기 업데이트·디스크 정리는 필요에 따라 선택할 수 있다:
+
+- `--font-weight regular` (`Noto Sans CJK KR DemiLight`)
+- `--font-weight medium` (`Noto Sans CJK KR Medium`, 기본값)
+- `--font-weight bold` (`Noto Sans CJK KR Black`)
+- `--font-family "<이름>"` (직접 글꼴 패밀리 지정)
+- `--renderer auto|gl|gdi` (기본 `auto`: 하드웨어 GPU는 `gl`, `llvmpipe` 등 소프트웨어 GL 환경은 자동으로 `gdi` 선택)
+- `--dpi 134` (HiDPI 모니터에서 작게 보일 때)
+- `--check-runner-update` / `--update-runner` (`--runner-channel auto|stable|experimental`로 Soda 11 업데이트 확인 및 자동 CoW 백업 후 안전 전환)
+- `--prune` (`--prune-cache` + `--prune-runners`: Bottles `temp/` 캐시와 미사용 구버전 `soda-*` 실행기 정리)
+
+### 3. 상태 진단 (`doctor`)
+
+```bash
+omarchy-kakaotalk --doctor --check-update --network-check
+# 또는 레포에서 직접 실행:
+./doctor.sh --check-update --network-check
+```
+
+Hyprland 설정 오류, Fcitx5 XIM(`UseOnTheSpot=True`), Bottle 메모리/드라이버 최적화, Windows **NLM**(Network List Manager: `netprofm.dll` COM 등록 + `nsiproxy`/`NDIS` 활성 상태), 실시간 PSS/RSS 메모리·`wineserver` CPU, 디스크 사용량과 Soda 11 최신 버전을 한 번에 점검한다.
+
+`install.sh`는 다음을 멱등적으로 적용한다 (`--home DIR`, `--skip-reload`, `--setup-bottle ...` 지원):
 
 - `hypr/kakaotalk.lua` → `~/.config/hypr/kakaotalk.lua` 복사 및 `~/.config/hypr/hyprland.lua`에 `require("hypr.kakaotalk")` 추가
 - `fcitx5/conf/xim.conf` → `~/.config/fcitx5/conf/xim.conf`에 `UseOnTheSpot=True` 병합
+- `bin/omarchy-kakaotalk` → `~/.local/bin/omarchy-kakaotalk`, `bin/omarchy-kakaotalk-clip-bridge` → `~/.local/bin/omarchy-kakaotalk-clip-bridge` (Wayland `image/png` 스크린샷 → `image/bmp` 자동 변환으로 카카오톡 `Ctrl+V` 이미지 붙여넣기 지원), 및 `doctor.sh` → `~/.local/bin/omarchy-kakaotalk-doctor` 설치
 - `hyprctl reload` 실행, `xim.conf`가 바뀐 경우에만 `omarchy-fcitx5.service` 재시작 (실행 중인 카카오톡은 XIM 재연결을 위해 재시작 필요)
+
+`setup-bottle.sh`는 다음을 멱등적으로 구성한다 (기존 Bottle의 로그인·대화 데이터는 건드리지 않음):
+
+- Bottles 컴포넌트 카탈로그(동기 조회)에서 Soda 11 실행기 확보 및 `KakaoTalk` Bottle 생성/업데이트 (`--update-runner`로 실행기 전환 시 `~/.local/share/bottles/backups/`에 `0700` CoW 스냅샷 자동 백업 후 `wineboot -u` 수행)
+- `dxvk/vkd3d/d7vk/wayland=false`, `renderer=gl`, `WINEDEBUG=-all`, `WAYLAND_DISPLAY` 상속 차단, `XMODIFIERS` 상속 허용
+- 미사용 Wine 드라이버/데몬(`winebth.sys`, `winebus.sys`, `winehid.sys`, `wineusb.sys`, `tabtip.exe`) DLL override 및 서비스 `Start=4` 비활성화 (`nsiproxy`, `NDIS`, `netprofm.dll`은 유지해 NLM 네트워크 재연결 보장)
+- `NotoSansCJK-*.ttc` / `NotoColorEmoji.ttf` 복사 및 `Arial*.TTF` 격리(`drive_c/windows/Fonts.disabled/`) + `HKCU\Software\Wine\Fonts\Replacements` 적용으로 **채팅 입력창 한글 두부 깨짐(`□□□`) 해결**
+- `--install-kakaotalk` 시 공식 `KakaoTalk_Setup.exe` 무인 설치(`/S`), 아이콘 추출 및 `~/.local/share/applications/kakaotalk.desktop` 등록
 
 테스트:
 
@@ -26,13 +64,27 @@ bash tests/install.test.sh
 
 ## 확인된 결과
 
-- 한글·영문 입력과 다른 앱에서 돌아왔을 때의 화면 갱신이 정상적으로 빨라졌다.
-- `wineserver`의 CPU 사용량이 코어 하나 기준 약 **98–100% → 1–3%**로 줄었다.
-- `system.reg`가 약 **907MB → 5.8MB**로 줄었고, Wine 블루투스 장치 기록의 재누적을 차단했다.
-- 화면에 남던 **100×13(DPI 134 기준 130×17) 크기의 빈 Wine 창**을 투명하게 만들고 포커스를 차단했다.
-- 화면이 작게 보이는 문제는 카카오톡 Bottle의 DPI를 **96 → 134(약 1.4배)**로 올려 해결했다.
-- 한글 타이핑 시 Fcitx5의 `Fcitx5 Input Window` XIM 팝업이 타일링에 끼어들어 창이 요동치던 문제를 `UseOnTheSpot=True`와 `float`/`no_focus` 규칙으로 해결했다.
-- 카카오톡(Qt6) 채팅창·본창에서 `Super + W`와 플로팅 타이틀바(`hyprbars`)의 `×` 버튼이 먹지 않던 문제를 `KakaoTalkUI.exe` 창에 한해 실제 `Alt_L + F4` 키 이벤트를 전달하도록 해결했다.
+- Omarchy `4.6.0-1` / Hyprland `0.57.2-12` / Bottles `2:67.11-1` / 카카오톡 `26.10.0.5364` 클린 VM에서 설치 → QR 로그인 → 실제 채팅·설정·팝업·한글 입력·네트워크 단절 복구·Soda 실행기 전환까지 전 과정 검증 완료.
+- 한글·영문 입력과 다른 앱에서 돌아왔을 때의 화면 갱신이 정상적으로 빠르다.
+- `wineserver`의 CPU 사용량이 코어 하나 기준 약 **98–100% → 1–3%**로 줄었고, `system.reg`가 약 **907MB → 4–5MB**로 유지된다 (`winebth.sys` 차단).
+- **메모리·프로세스 최적화 (로그인 상태 실측)**: `bottles-cli` 경유 실행(~433 MiB PSS / ~565 MiB RSS, 11개 프로세스) → 직접 런처(`bin/omarchy-kakaotalk`, ~343 MiB PSS / ~475 MiB RSS, 10개) → `tabtip.exe` + `winebus`/`winehid`/`wineusb` 비활성화 + `Fonts/` 경량화(130 MB → 50 MB) 후 **~264 MiB PSS / ~351 MiB RSS (8개 프로세스)**로 약 **169 MiB PSS(~214 MiB RSS) 절감** 및 2번째 `winedevice.exe`(USB/HID 폴링) 제거. `--prune`으로 Bottles `temp/` 캐시(~600 MiB)와 미사용 구버전 Soda 실행기(~1 GiB/개) 추가 회수 가능.
+- **실사용 지연·반응성 검증 (`XGetImage` 0.64ms 정밀 실측, `llvmpipe` VM 기준)**:
+  - 영문/한글(Fcitx5 XIM) 타이핑: `p50` **52–58 ms → 31–33 ms** (`min 0.5 ms`), 전송 시 입력창 초기화 `p50` **0 ms**, 채팅방 재오픈 **1,228 ms → 810 ms**, 유휴 `KakaoTalk.exe` CPU **9.7% → 0.0%** (`Fonts/` 경량화 + `MenuShowDelay=0` + `MinAnimate=0` + `vblank_mode=0` + `--renderer auto`(`gdi` on `llvmpipe`) + Hyprland `no_blur`/`no_anim` on popups).
+  - 메인 탭 전환(`Friends` 59 ms / `Chats` 103 ms / `More` 321 ms), 설정 13개 전체 서브페이지(67–235 ms, `Call` 792 ms), 이모티콘 피커·`+` 메뉴·말풍선 우클릭 컨텍스트 메뉴·`Ctrl+F` 한글 검색·`Shift+Enter` 줄바꿈·공지사항 등록/펼치기·답장·게시판·톡서랍·채팅방 설정·파일 첨부·포토 뷰어까지 검증 완료.
+  - **Omarchy 3종 워크스페이스 모드(`dwindle` 타일링 분할 / `scrolling` / `floating`) × 채팅방·팝업 검증**:
+    - `title = "^$"` XWayland 팝업 규칙으로 Omarchy 플로팅 모드에서 `Chat Room Settings`(370×600)·`Settings`(510×640) 등 고정 크기 다이얼로그가 `820×544`로 강제 확대되던 문제 해결.
+    - Wine XIM `(0, 0)` 폴백으로 채팅방 좌상단 프로필을 가리던 Fcitx5 `en`/`한` 인디케이터를 입력창 바로 위(`ax+14, ay+ah-fh-112`)로 자동 재배치.
+    - 화면 우측/하단 경계를 벗어나는 팝업(태그 바 등) 및 좌측 끝(`x=0`)에 붙는 `Settings` 창 위치 자동 보정.
+    - **Wayland 스크린샷/PNG `Ctrl+V` 이미지 붙여넣기**: `omarchy-kakaotalk-clip-bridge`가 포커스 전환 시(`window.active`)뿐 아니라 카카오톡이 이미 포커스된 상태에서 `Print`/`omasnap`으로 스크린샷을 찍은 직후(`--watch --if-active`, 유휴 CPU 0%)에도 PNG 전용 클립보드를 ~27 ms 만에 `image/bmp`로 브릿지해 바로 `Ctrl+V` 전송 가능. (다른 앱에 포커스가 있을 때는 Wayland `image/png`를 건드리지 않음.)
+    - **파일 첨부(`Open` 다이얼로그) & 수신 파일 리눅스 폴더 양방향 연결**: Wine `comdlg32.dll`은 구조상 Omarchy 네이티브 파일 탐색기(Folio/XDG Portal) 대신 내장 Win32 파일 선택창을 띄우는데, `setup-bottle.sh`가 비어 있는 Bottle `Desktop`/`Downloads`/`Pictures`/`Music`/`Videos`를 실제 리눅스 `~/` 폴더로 심볼릭 링크하고, 반대로 카카오톡이 받은 파일(`Documents/KakaoTalk Downloads`)을 **`~/Downloads/KakaoTalk`**으로 연결해 Folio에서 바로 찾을 수 있게 함.
+    - **유니코드 이모지(`😀🔥🎉🚀👍`) 두부 깨짐(`☒`) 해결**: Wine Win32 GDI는 비트맵 전용 `NotoColorEmoji.ttf`를 렌더링하지 못하므로, `setup-bottle.sh`가 공식 벡터 트루타입 `NotoEmoji-Regular.ttf` + `NotoSansSymbols2-Regular.ttf`를 설치하고 `FontLink\SystemLink`에 등록해 채팅 말풍선의 유니코드 이모지·특수기호까지 깨짐 없이 표시.
+- **NLM(Network List Manager) & 네트워크 복구 검증**: `netprofm.dll`(`CLSID_NetworkListManager`), `nsi.dll`, `iphlpapi.dll`, `nsiproxy.sys`, `ndis.sys` 활성 상태를 유지한 채 기본 라우트 삭제 + 카카오톡 TCP 소켓 강제 종료 후 라우트 복구 시 **4초 이내 자동 재연결** 확인.
+- **Soda 11 자체 업데이트 (`--update-runner`)**: Bottles `ComponentManager.fetch_catalog()` 동기 조회로 `stable`/`experimental` 채널 최신 버전을 확인하고, 실행기 교체 전 CoW 자동 백업 + `wineboot -u` + 레지스트리 재적용까지 안전하게 수행한다.
+- Wine 빈 데스크톱 셸 창(`explorer.exe /desktop`)만 `/proc/<pid>/cmdline`으로 정확히 판별해 `special:kakaotalk-wine-shell`로 격리하고 `opacity = "0.0 override 0.0 override"`를 적용해, **Omarchy 타일링(`dwindle`)·스크롤링(`scrolling`)·플로팅(`floating`) 모든 워크스페이스 모드**에서 숨겨지며 카카오톡 자체 팝업(QR 로그인·컨텍스트 메뉴·설정·이모티콘 피커)은 가려지지 않는다.
+- `Arial*.TTF` 격리 + `HKCU\Software\Wine\Fonts\Replacements` 설정으로 Win32 RichEdit 채팅 입력창의 한글 네모 깨짐(`□□□`)을 해결하고, `--font-weight regular|medium|bold`로 굵기를 선택할 수 있게 했다.
+- `class = "^fcitx$"` XWayland 팝업 전체(조합 창·한/영 전환 표시기 포함)에 `float`/`no_focus`를 걸고 `UseOnTheSpot=True`를 적용해, 한글 입력·전환 시 창 요동과 포커스 이탈을 방지했다.
+- `KakaoTalk.exe`(Win32)와 `KakaoTalkUI.exe`(Qt6) 모두에서 `Super + W`, `Super + Q`, 플로팅 타이틀바(`hyprbars`) `×` 버튼이 실제 `Alt_L + F4`로 깔끔하게 닫히고, 팝업·툴팁에는 중복 타이틀바를 억제하며 `steam_proton`의 `game` 태그를 제거해 노트북 터치패드 오입력을 방지했다.
+- 본창을 트레이로 닫은 뒤에도 `omarchy-kakaotalk`(또는 앱 런처 `KakaoTalk`)을 다시 실행하면 즉시 복원된다.
 
 성능 수치는 이 컴퓨터에서 측정한 값이다. 레지스트리 정리와 실행기 변경을 함께 수행했으므로,
 체감 개선 전부를 한 설정의 효과로 분리해서 측정한 결과는 아니다.
@@ -41,18 +93,17 @@ bash tests/install.test.sh
 
 | 구성 요소 | 확인한 버전 / 설정 |
 | --- | --- |
-| Omarchy | `4.0.4rc2-1` |
-| Hyprland | `0.56.2-2`, Lua 설정 |
-| Linux kernel | `7.2.5-3-omarchy` |
-| Bottles | `2:67.4-1`, 호스트 패키지 |
-| 카카오톡 | `26.8.0.356`, `KakaoTalkUI.exe` |
-| 실제 사용하는 Wine 실행기 | `soda-11.0-5` |
-| 시스템 Wine | `11.17-1`, 현재 카카오톡 실행기로 사용하지 않음 |
+| Omarchy | `4.6.0-1` (기존 `4.0.4rc2-1` / `4.5.0-3` 포함) |
+| Hyprland | `0.57.2-12`, Lua 설정 (`dwindle` / `scrolling` / `floating`) |
+| Linux kernel | `7.3.6-15-omarchy` |
+| Bottles | `2:67.11-1`, 호스트 패키지 |
+| 카카오톡 | `26.10.0.5364` (`KakaoTalk.exe`) 및 `26.8.0.356` (`KakaoTalkUI.exe`) |
+| 실제 사용하는 Wine 실행기 | `soda-11.0-39-experimental` / `soda-11.0-5` |
 | Bottle | `KakaoTalk`, Application, win64, Windows 10 |
-| XWayland | `24.1.13-1` |
-| Fcitx5 / Hangul | `5.1.22-1` / `5.1.11-1` |
-| Fcitx5 GTK / Qt 모듈 | `5.1.7-1` / `5.1.15-1` |
-| 한글 글꼴 | `noto-fonts-cjk 20240730-1` |
+| XWayland | `24.1.x` |
+| Fcitx5 / Hangul | `5.1.24-1` / `5.1.11-1` |
+| Fcitx5 GTK / Qt 모듈 | `5.1.8-1` / `5.1.17-1` |
+| 한글 글꼴 | `noto-fonts-cjk 20240730-1` (`regular`/`medium`/`bold` 선택) |
 
 이 환경에는 Flatpak이 설치되어 있지 않다. 아래 경로와 명령은 **호스트 Bottles 설치** 기준이다.
 Flatpak Bottles는 실행 명령, 파일 접근 권한, prefix 위치가 다르므로 그대로 적용하지 않는다.

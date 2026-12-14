@@ -3,6 +3,8 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 INSTALL_SH="$ROOT/install.sh"
+SETUP_BOTTLE_SH="$ROOT/setup-bottle.sh"
+DOCTOR_SH="$ROOT/doctor.sh"
 
 TMP_DIRS=()
 cleanup() {
@@ -23,6 +25,7 @@ mktemp_dir() {
 fail() { echo "FAIL: $*" >&2; exit 1; }
 pass() { echo "PASS: $*"; }
 assert_file_exists() { [[ -f "$1" ]] || fail "missing file: $1"; }
+assert_executable() { [[ -x "$1" ]] || fail "not executable: $1"; }
 assert_file_equals() { cmp -s "$1" "$2" || fail "files differ: $1 vs $2"; }
 assert_contains() { grep -F -- "$1" "$2" >/dev/null || fail "$2 missing: $1"; }
 assert_count() {
@@ -46,6 +49,15 @@ EOF
 
   assert_file_exists "$home/.config/hypr/kakaotalk.lua"
   assert_file_equals "$ROOT/hypr/kakaotalk.lua" "$home/.config/hypr/kakaotalk.lua"
+  assert_file_exists "$home/.local/bin/omarchy-kakaotalk"
+  assert_executable "$home/.local/bin/omarchy-kakaotalk"
+  assert_file_equals "$ROOT/bin/omarchy-kakaotalk" "$home/.local/bin/omarchy-kakaotalk"
+  assert_file_exists "$home/.local/bin/omarchy-kakaotalk-clip-bridge"
+  assert_executable "$home/.local/bin/omarchy-kakaotalk-clip-bridge"
+  assert_file_equals "$ROOT/bin/omarchy-kakaotalk-clip-bridge" "$home/.local/bin/omarchy-kakaotalk-clip-bridge"
+  assert_file_exists "$home/.local/bin/omarchy-kakaotalk-doctor"
+  assert_executable "$home/.local/bin/omarchy-kakaotalk-doctor"
+  assert_file_equals "$ROOT/doctor.sh" "$home/.local/bin/omarchy-kakaotalk-doctor"
   assert_count 'require("hypr.kakaotalk")' "$home/.config/hypr/hyprland.lua" 1
   assert_file_exists "$home/.config/fcitx5/conf/xim.conf"
   assert_contains 'UseOnTheSpot=True' "$home/.config/fcitx5/conf/xim.conf"
@@ -128,6 +140,151 @@ EOF
   pass "reload restarts fcitx5 only when xim.conf changes"
 }
 
+test_setup_bottle_options_and_passthrough() {
+  local home out
+  home="$(mktemp_dir)"
+
+  out="$(bash "$SETUP_BOTTLE_SH" --home "$home" --font-weight regular --dry-run)"
+  grep -F 'font_family: Noto Sans CJK KR DemiLight' <<<"$out" >/dev/null || fail "regular weight mapping wrong"
+
+  out="$(bash "$SETUP_BOTTLE_SH" --home "$home" --font-weight medium --dry-run)"
+  grep -F 'font_family: Noto Sans CJK KR Medium' <<<"$out" >/dev/null || fail "medium weight mapping wrong"
+
+  out="$(bash "$SETUP_BOTTLE_SH" --home "$home" --font-weight bold --dpi 134 --dry-run)"
+  grep -F 'font_family: Noto Sans CJK KR Black' <<<"$out" >/dev/null || fail "bold weight mapping wrong"
+  grep -F 'dpi: 134' <<<"$out" >/dev/null || fail "dpi option wrong"
+
+  out="$(bash "$SETUP_BOTTLE_SH" --home "$home" --font-family 'Pretendard Bold' --dry-run)"
+  grep -F 'font_family: Pretendard Bold' <<<"$out" >/dev/null || fail "custom font-family override wrong"
+
+  out="$(bash "$SETUP_BOTTLE_SH" --home "$home" --update-runner --runner-channel stable --renderer gdi --prune --dry-run)"
+  grep -F 'runner_channel: stable' <<<"$out" >/dev/null || fail "runner_channel option wrong"
+  grep -F 'renderer: gdi (gdi)' <<<"$out" >/dev/null || fail "renderer option wrong"
+  grep -F 'update_runner: 1' <<<"$out" >/dev/null || fail "update_runner option wrong"
+  grep -F 'prune_cache: 1' <<<"$out" >/dev/null || fail "prune_cache option wrong"
+  grep -F 'prune_runners: 1' <<<"$out" >/dev/null || fail "prune_runners option wrong"
+
+  if bash "$SETUP_BOTTLE_SH" --home "$home" --font-weight invalid --dry-run 2>/dev/null; then
+    fail "invalid --font-weight should fail"
+  fi
+  if bash "$SETUP_BOTTLE_SH" --home "$home" --runner-channel nightly --dry-run 2>/dev/null; then
+    fail "invalid --runner-channel should fail"
+  fi
+  if bash "$SETUP_BOTTLE_SH" --home "$home" --renderer vulkan --dry-run 2>/dev/null; then
+    fail "invalid --renderer should fail"
+  fi
+
+  out="$(bash "$INSTALL_SH" --home "$home" --skip-reload --setup-bottle --font-weight bold --runner-channel experimental --dry-run)"
+  grep -F 'font_family: Noto Sans CJK KR Black' <<<"$out" >/dev/null || fail "install.sh --setup-bottle passthrough failed"
+  grep -F 'runner_channel: experimental' <<<"$out" >/dev/null || fail "install.sh --runner-channel passthrough failed"
+
+  pass "setup-bottle options (font, dpi, runner channel, update, prune) and install.sh passthrough"
+}
+
+test_hypr_module_covers_windows_and_shortcuts() {
+  assert_contains 'special:kakaotalk-wine-shell' "$ROOT/hypr/kakaotalk.lua"
+  assert_contains 'follow = false' "$ROOT/hypr/kakaotalk.lua"
+  assert_contains 'KakaoTalk%.exe' "$ROOT/hypr/kakaotalk.lua"
+  assert_contains 'KakaoTalkUI%.exe' "$ROOT/hypr/kakaotalk.lua"
+  assert_contains 'SUPER + W' "$ROOT/hypr/kakaotalk.lua"
+  assert_contains 'SUPER + Q' "$ROOT/hypr/kakaotalk.lua"
+  assert_contains 'tag = "-game"' "$ROOT/hypr/kakaotalk.lua"
+  assert_contains 'no_blur = true' "$ROOT/hypr/kakaotalk.lua"
+  assert_contains 'no_anim = true' "$ROOT/hypr/kakaotalk.lua"
+  assert_contains '["hyprbars:no_bar"] = true' "$ROOT/hypr/kakaotalk.lua"
+  assert_contains 'class = "^fcitx$"' "$ROOT/hypr/kakaotalk.lua"
+  assert_contains 'maybe_reposition_fcitx_popup' "$ROOT/hypr/kakaotalk.lua"
+  assert_contains 'omarchy-kakaotalk-clip-bridge' "$ROOT/hypr/kakaotalk.lua"
+  assert_contains 'title = "^$"' "$ROOT/hypr/kakaotalk.lua"
+
+  pass "hypr/kakaotalk.lua covers Wine shell isolation, both executables, and Omarchy bindings"
+}
+
+test_launcher_and_bottle_optimizations() {
+  local mod
+  for mod in 'winebth.sys=' 'winebus.sys=' 'winehid.sys=' 'wineusb.sys=' 'tabtip.exe='; do
+    assert_contains "$mod" "$ROOT/bin/omarchy-kakaotalk"
+    assert_contains "$mod" "$ROOT/setup-bottle.sh"
+  done
+  assert_contains 'WINEDEBUG' "$ROOT/bin/omarchy-kakaotalk"
+  assert_contains 'fetch_catalog' "$ROOT/setup-bottle.sh"
+  assert_contains '--reflink=auto' "$ROOT/setup-bottle.sh"
+
+  # Ensure critical NLM/networking modules are never disabled.
+  if grep -qE '(nsiproxy|netprofm|ndis)[^a-zA-Z]*=' "$ROOT/bin/omarchy-kakaotalk"; then
+    fail "bin/omarchy-kakaotalk must not disable nsiproxy/netprofm/ndis"
+  fi
+
+  pass "launcher and setup-bottle memory/driver optimizations preserve NLM"
+}
+
+test_doctor_checks_bottle_and_nlm() {
+  local home bottle runner
+  home="$(mktemp_dir)"
+  mkdir -p "$home/.config/hypr"
+  printf 'require("hypr.windows")\n' >"$home/.config/hypr/hyprland.lua"
+  bash "$INSTALL_SH" --home "$home" --skip-reload
+
+  bottle="$home/.local/share/bottles/bottles/KakaoTalk"
+  runner="$home/.local/share/bottles/runners/soda-11.0-39-experimental"
+  mkdir -p "$bottle/drive_c/windows/Fonts" "$runner/bin" "$runner/lib/wine/i386-windows"
+  printf 'ttf' >"$bottle/drive_c/windows/Fonts/NotoEmoji-Regular.ttf"
+  printf '#!/usr/bin/env bash\nexit 0\n' >"$runner/bin/wine"
+  chmod +x "$runner/bin/wine"
+  for dll in netprofm.dll nsi.dll iphlpapi.dll secur32.dll schannel.dll; do
+    : >"$runner/lib/wine/i386-windows/$dll"
+  done
+
+  cat >"$bottle/bottle.yml" <<'EOF'
+Runner: soda-11.0-39-experimental
+Parameters:
+  wayland: false
+  renderer: gl
+DLL_Overrides:
+  winebth.sys: ''
+  winebus.sys: ''
+  winehid.sys: ''
+  wineusb.sys: ''
+  tabtip.exe: ''
+Inherited_Environment_Variables:
+  - XMODIFIERS
+EOF
+
+  cat >"$bottle/system.reg" <<'EOF'
+[Software\\Classes\\CLSID\\{DCB00C01-570F-4A9B-8D69-199FDBA5723B}\\InprocServer32]
+@="C:\\windows\\system32\\netprofm.dll"
+
+[System\\ControlSet001\\Services\\nsiproxy]
+"Start"=dword:00000002
+
+[System\\ControlSet001\\Services\\NDIS]
+"Start"=dword:00000002
+EOF
+
+  cat >"$bottle/user.reg" <<'EOF'
+[Software\\Wine\\Fonts\\Replacements]
+"Arial"="Noto Sans CJK KR Medium"
+EOF
+
+  local out
+  out="$(HYPRLAND_INSTANCE_SIGNATURE='' "$home/.local/bin/omarchy-kakaotalk" --doctor --home "$home")"
+  grep -F 'NLM COM class CLSID_NetworkListManager -> netprofm.dll registered' <<<"$out" >/dev/null || fail "doctor missed NLM COM check"
+  grep -F 'Kernel network services (nsiproxy, NDIS) enabled' <<<"$out" >/dev/null || fail "doctor missed nsiproxy check"
+  grep -F '0 failures' <<<"$out" >/dev/null || fail "healthy mock bottle should pass doctor"
+
+  # Breaking nsiproxy (Start=4) must fail doctor.
+  sed -i 's/"Start"=dword:00000002/"Start"=dword:00000004/' "$bottle/system.reg"
+  if HYPRLAND_INSTANCE_SIGNATURE='' bash "$DOCTOR_SH" --home "$home" >/dev/null 2>&1; then
+    fail "doctor should fail when nsiproxy/NDIS is disabled"
+  fi
+
+  pass "doctor.sh verifies Hyprland, Fcitx5, Bottle optimizations, and NLM"
+}
+
 test_fresh_install_and_idempotency
 test_existing_xim_and_symlinks
 test_reload_only_restarts_fcitx5_when_xim_changes
+test_setup_bottle_options_and_passthrough
+test_hypr_module_covers_windows_and_shortcuts
+test_launcher_and_bottle_optimizations
+test_doctor_checks_bottle_and_nlm

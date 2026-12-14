@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Convert Wayland PNG-only image clipboard entries into BMP3 so Wine/KakaoTalk
+# (which reads CF_DIB / image/bmp via winex11.drv) can paste screenshots and
+# copied images directly with Ctrl+V.
+#
+# Modes:
+#   (default)     One-shot bridge (called on Hyprland window.active into KakaoTalk)
+#   --if-active   One-shot bridge only when the currently active Hyprland window is KakaoTalk
+#   --watch       Event-driven wl-paste watcher (0% idle CPU) so screenshots taken
+#                 while ALREADY focused in KakaoTalk (e.g. Print / omasnap) paste immediately
+
+MODE="oneshot"
+case "${1:-}" in
+  ""|--oneshot) MODE="oneshot" ;;
+  --if-active)  MODE="if-active" ;;
+  --watch)      MODE="watch" ;;
+  *)
+    echo "usage: omarchy-kakaotalk-clip-bridge [--oneshot|--if-active|--watch]" >&2
+    exit 2
+    ;;
+esac
+
+command -v wl-paste >/dev/null 2>&1 || exit 0
+command -v magick >/dev/null 2>&1 || exit 0
+
+if [[ "$MODE" == "watch" ]]; then
+  LOCK_FILE="${XDG_RUNTIME_DIR:-/tmp}/omarchy-kakaotalk-clip-bridge.lock"
+  if command -v flock >/dev/null 2>&1; then
+    exec 9>"$LOCK_FILE"
+    flock -n 9 || exit 0
+  fi
+  SELF="$(readlink -f -- "${BASH_SOURCE[0]}")"
+  exec wl-paste --type image/png --watch "$SELF" --if-active
+fi
+
+if [[ "$MODE" == "if-active" ]]; then
+  command -v hyprctl >/dev/null 2>&1 || exit 0
+  pid="$(hyprctl activewindow -j 2>/dev/null | sed -n 's/.*"pid":[[:space:]]*\([0-9][0-9]*\).*/\1/p' | head -n1 || true)"
+  [[ -n "$pid" && -r "/proc/$pid/cmdline" ]] || exit 0
+  tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null | grep -qE 'KakaoTalk(UI)?\.exe' || exit 0
+fi
+
+types="$(wl-paste -l 2>/dev/null || true)"
+[[ -n "$types" ]] || exit 0
+
+# Only bridge image-only PNG clipboards that do not already advertise image/bmp.
+grep -qx 'image/png' <<<"$types" || exit 0
+if grep -qE '^(image/bmp|text/plain|text/plain;charset=utf-8|UTF8_STRING)$' <<<"$types"; then
+  exit 0
+fi
+
+tmp_bmp="$(mktemp --suffix=.bmp)"
+trap 'rm -f "$tmp_bmp"' EXIT
+
+if wl-paste -t image/png 2>/dev/null | magick png:- "bmp3:$tmp_bmp" 2>/dev/null && [[ -s "$tmp_bmp" ]]; then
+  if command -v wl-copy >/dev/null 2>&1; then
+    wl-copy -t image/bmp <"$tmp_bmp" >/dev/null 2>&1 || true
+  elif command -v xclip >/dev/null 2>&1; then
+    xclip -selection clipboard -t image/bmp -i "$tmp_bmp" >/dev/null 2>&1 </dev/null || true
+  fi
+fi

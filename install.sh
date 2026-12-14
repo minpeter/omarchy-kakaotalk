@@ -4,10 +4,20 @@ set -euo pipefail
 HOME_DIR="$HOME"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SKIP_RELOAD=0
+SETUP_BOTTLE=0
+BOTTLE_ARGS=()
 
 usage() {
   cat >&2 <<'EOF'
-usage: install.sh [--home DIR] [--skip-reload]
+usage: install.sh [--home DIR] [--skip-reload] [--setup-bottle [setup-bottle.sh args...]]
+
+Installs Omarchy host integration for KakaoTalk:
+  - ~/.config/hypr/kakaotalk.lua + require("hypr.kakaotalk") in hyprland.lua
+  - ~/.config/fcitx5/conf/xim.conf (UseOnTheSpot=True)
+  - ~/.local/bin/omarchy-kakaotalk launcher
+
+Pass --setup-bottle to also run setup-bottle.sh (all following flags are forwarded,
+e.g. --font-weight regular|medium|bold, --dpi 134, --install-kakaotalk).
 EOF
   exit 2
 }
@@ -26,6 +36,12 @@ while [[ $# -gt 0 ]]; do
     --skip-reload)
       SKIP_RELOAD=1
       shift
+      ;;
+    --setup-bottle)
+      SETUP_BOTTLE=1
+      shift
+      BOTTLE_ARGS=("$@")
+      break
       ;;
     -h|--help)
       usage
@@ -67,6 +83,26 @@ install_hypr_module() {
 
   mkdir -p "$dst_dir"
   cp -a "$src" "$dst"
+}
+
+install_launcher() {
+  local dst_dir="$HOME_DIR/.local/bin"
+  mkdir -p "$dst_dir"
+
+  if [[ -f "$SCRIPT_DIR/bin/omarchy-kakaotalk" ]]; then
+    cp -a "$SCRIPT_DIR/bin/omarchy-kakaotalk" "$dst_dir/omarchy-kakaotalk"
+    chmod +x "$dst_dir/omarchy-kakaotalk"
+  fi
+
+  if [[ -f "$SCRIPT_DIR/bin/omarchy-kakaotalk-clip-bridge" ]]; then
+    cp -a "$SCRIPT_DIR/bin/omarchy-kakaotalk-clip-bridge" "$dst_dir/omarchy-kakaotalk-clip-bridge"
+    chmod +x "$dst_dir/omarchy-kakaotalk-clip-bridge"
+  fi
+
+  if [[ -f "$SCRIPT_DIR/doctor.sh" ]]; then
+    cp -a "$SCRIPT_DIR/doctor.sh" "$dst_dir/omarchy-kakaotalk-doctor"
+    chmod +x "$dst_dir/omarchy-kakaotalk-doctor"
+  fi
 }
 
 ensure_hyprland_require() {
@@ -176,6 +212,7 @@ ensure_fcitx5_xim() {
 }
 
 install_hypr_module
+install_launcher
 ensure_hyprland_require
 ensure_fcitx5_xim
 
@@ -190,4 +227,8 @@ if [[ "$SKIP_RELOAD" -eq 0 ]]; then
       echo "note: restarted omarchy-fcitx5.service; restart running Wine/KakaoTalk processes to reconnect XIM" >&2
     fi
   fi
+fi
+
+if [[ "$SETUP_BOTTLE" -eq 1 ]]; then
+  bash "$SCRIPT_DIR/setup-bottle.sh" --home "$HOME_DIR" "${BOTTLE_ARGS[@]}"
 fi
